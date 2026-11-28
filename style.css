@@ -366,3 +366,88 @@ select:hover:not(:disabled) { border-color: var(--accent); }
 
 /* ссылки в тексте страницы — цвет акцента (в тёмной теме синий по умолчанию почти не виден) */
 main a:not(.btn) { color: var(--accent); }
+
+/* ===================== Окно конвертации ===================== */
+.conv-dlg { width: min(460px, calc(100vw - 32px)); text-align: center; padding: 26px 24px 20px; overflow-x: hidden; }
+.conv-dlg::backdrop { background: rgba(10, 14, 24, .55); backdrop-filter: blur(3px); }
+.conv-dlg[open] { animation: convIn .28s cubic-bezier(.2, .9, .3, 1.2); }
+@keyframes convIn { from { opacity: 0; transform: translateY(10px) scale(.96); } to { opacity: 1; transform: none; } }
+.conv-dlg h2 { margin: 14px 0 2px; font-size: 20px; }
+.conv-name { margin: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conv-status { margin: 2px 0 12px; min-height: 1.5em; }
+
+/* сцена: файл → поток → файл */
+.conv-stage { --c-from: var(--doc); --c-to: var(--accent); display: flex; align-items: center; justify-content: center; gap: 10px; padding: 6px 0 4px; }
+.conv-file {
+  position: relative; width: 66px; height: 84px; border-radius: 10px 18px 10px 10px; overflow: hidden;
+  background: var(--card); border: 2px solid var(--c-from); display: grid; place-items: center;
+  box-shadow: var(--shadow-lift, 0 6px 18px rgba(0,0,0,.1));
+}
+.conv-file b { position: relative; z-index: 2; font-size: 13px; letter-spacing: .02em; color: var(--c-from); background: var(--card); padding: 1px 6px; border-radius: 5px; }
+.conv-fold { position: absolute; top: -2px; right: -2px; width: 18px; height: 18px; background: linear-gradient(225deg, var(--bg) 50%, var(--c-from) 50%); border-bottom-left-radius: 6px; z-index: 3; }
+.conv-from { animation: convFloat 2.4s ease-in-out infinite; }
+.conv-to { border-color: var(--c-to); }
+.conv-to b { color: var(--c-to); }
+.conv-to .conv-fold { background: linear-gradient(225deg, var(--bg) 50%, var(--c-to) 50%); }
+@keyframes convFloat { 0%, 100% { transform: translateY(0) rotate(-2deg); } 50% { transform: translateY(-5px) rotate(1deg); } }
+
+/* наполнение файла-результата: по проценту или «волной», если процент неизвестен */
+.conv-fill { position: absolute; left: 0; right: 0; bottom: 0; height: 0; z-index: 1;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--c-to) 35%, transparent), color-mix(in srgb, var(--c-to) 18%, transparent));
+  transition: height .35s ease; }
+.conv-stage[data-indet] .conv-fill { height: 55%; animation: convWave 1.6s ease-in-out infinite; }
+@keyframes convWave { 0%, 100% { height: 30%; } 50% { height: 70%; } }
+
+/* поток частиц между файлами */
+.conv-track { position: relative; width: 92px; height: 14px; }
+.conv-track i { position: absolute; top: 4px; left: 0; width: 7px; height: 7px; border-radius: 50%;
+  background: linear-gradient(90deg, var(--c-from), var(--c-to)); opacity: 0; animation: convFlow 1.5s linear infinite; }
+.conv-track i:nth-child(2) { animation-delay: .3s; } .conv-track i:nth-child(3) { animation-delay: .6s; }
+.conv-track i:nth-child(4) { animation-delay: .9s; } .conv-track i:nth-child(5) { animation-delay: 1.2s; }
+@keyframes convFlow { 0% { transform: translateX(0) scale(.6); opacity: 0; } 15% { opacity: 1; } 85% { opacity: 1; } 100% { transform: translateX(86px) scale(1); opacity: 0; } }
+
+/* галочка / крестик */
+.conv-check, .conv-cross { position: absolute; inset: 0; margin: auto; width: 46px; height: 46px; z-index: 4; fill: none; stroke-width: 5; stroke-linecap: round; stroke-linejoin: round; opacity: 0; }
+.conv-check { stroke: var(--ok); } .conv-cross { stroke: var(--err); }
+.conv-check path { stroke-dasharray: 40; stroke-dashoffset: 40; transition: stroke-dashoffset .45s .1s ease-out; }
+.conv-cross path { stroke-dasharray: 26; stroke-dashoffset: 26; transition: stroke-dashoffset .35s ease-out; }
+.conv-stage[data-state="done"] .conv-check, .conv-stage[data-state="error"] .conv-cross { opacity: 1; }
+.conv-stage[data-state="done"] .conv-check path, .conv-stage[data-state="error"] .conv-cross path { stroke-dashoffset: 0; }
+.conv-stage[data-state="done"] .conv-to, .conv-stage[data-state="error"] .conv-to { animation: convPop .45s cubic-bezier(.2, .9, .3, 1.4); }
+.conv-stage[data-state="done"] .conv-to b, .conv-stage[data-state="error"] .conv-to b { opacity: 0; }
+.conv-stage[data-state="done"] .conv-to { border-color: var(--ok); --c-to: var(--ok); }
+.conv-stage[data-state="error"] .conv-to { border-color: var(--err); --c-to: var(--err); animation: convShake .45s; }
+.conv-stage[data-state="done"] .conv-fill { height: 100%; animation: none; }
+.conv-stage:not([data-state="work"]) .conv-track i, .conv-stage:not([data-state="work"]) .conv-from { animation: none; opacity: .35; }
+.conv-stage:not([data-state="work"]) .conv-track i { opacity: 0; }
+@keyframes convPop { 0% { transform: scale(.9); } 60% { transform: scale(1.1); } 100% { transform: scale(1); } }
+@keyframes convShake { 0%, 100% { transform: none; } 25% { transform: translateX(-5px); } 75% { transform: translateX(5px); } }
+
+/* общий ход */
+.conv-bar { height: 8px; border-radius: 4px; background: var(--border); overflow: hidden; margin: 4px 0 6px; position: relative; }
+.conv-bar > i { display: block; height: 100%; width: 0; border-radius: 4px; transition: width .3s ease;
+  background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 55%, #22b8cf)); background-size: 200% 100%; animation: convShine 1.8s linear infinite; }
+.conv-bar.indet > i { width: 35% !important; animation: slide 1.2s infinite ease-in-out; }
+.conv-bar.done > i { background: var(--ok); animation: none; }
+@keyframes convShine { from { background-position: 200% 0; } to { background-position: 0 0; } }
+.conv-meta { display: flex; justify-content: space-between; margin: 0 0 10px; font-variant-numeric: tabular-nums; }
+
+/* список файлов (несколько сразу) */
+.conv-list { list-style: none; margin: 0 0 12px; padding: 0; max-height: 190px; overflow: auto; text-align: left; border: 1px solid var(--border); border-radius: 10px; }
+.conv-list li { display: grid; grid-template-columns: 20px 1fr auto; gap: 8px; align-items: center; padding: 6px 10px; font-size: 14px; border-top: 1px solid var(--border); }
+.conv-list li:first-child { border-top: 0; }
+.conv-list .n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conv-list .s { color: var(--muted); font-size: 13px; white-space: nowrap; }
+.conv-list .ic { width: 16px; height: 16px; border-radius: 50%; display: inline-block; }
+.conv-list li[data-s="wait"] .ic { border: 2px solid var(--border); }
+.conv-list li[data-s="work"] .ic { border: 2px solid var(--border); border-top-color: var(--accent); animation: convSpin .8s linear infinite; }
+.conv-list li[data-s="done"] .ic { background: var(--ok); position: relative; }
+.conv-list li[data-s="done"] .ic::after { content: "✓"; position: absolute; inset: 0; color: #fff; font-size: 11px; font-weight: 700; display: grid; place-items: center; }
+.conv-list li[data-s="error"] .ic { background: var(--err); position: relative; }
+.conv-list li[data-s="error"] .ic::after { content: "!"; position: absolute; inset: 0; color: #fff; font-size: 11px; font-weight: 800; display: grid; place-items: center; }
+.conv-list li[data-s="error"] .s { color: var(--err); }
+@keyframes convSpin { to { transform: rotate(360deg); } }
+
+.conv-actions { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+.conv-actions .btn { min-width: 130px; }
+@media (max-width: 420px) { .conv-actions .btn { flex: 1; min-width: 0; } .conv-track { width: 64px; } @keyframes convFlow { 0% { transform: translateX(0) scale(.6); opacity: 0; } 15% { opacity: 1; } 85% { opacity: 1; } 100% { transform: translateX(58px) scale(1); opacity: 0; } } }

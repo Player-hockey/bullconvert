@@ -134,6 +134,31 @@
     <p class="muted small" id="consentMsg"></p>
   </dialog>
 
+  <!-- Окно конвертации: анимация «файл → файл», общий ход, список файлов, скачивание -->
+  <dialog id="convDlg" class="dlg conv-dlg" aria-live="polite">
+    <div class="conv-stage" id="convStage" data-state="work">
+      <div class="conv-file conv-from"><span class="conv-fold"></span><b id="convFrom">DOCX</b></div>
+      <div class="conv-track" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+      <div class="conv-file conv-to">
+        <span class="conv-fold"></span>
+        <span class="conv-fill" id="convFill"></span>
+        <b id="convTo">PDF</b>
+        <svg class="conv-check" viewBox="0 0 52 52" aria-hidden="true"><path d="M14 27l8 8 16-17"/></svg>
+        <svg class="conv-cross" viewBox="0 0 52 52" aria-hidden="true"><path d="M17 17l18 18M35 17L17 35"/></svg>
+      </div>
+    </div>
+    <h2 id="convTitle">Конвертация…</h2>
+    <p class="conv-name" id="convName"></p>
+    <p class="muted conv-status" id="convStatus"></p>
+    <div class="conv-bar" id="convBar"><i id="convBarFill"></i></div>
+    <p class="muted conv-meta"><span id="convCount"></span><span id="convTime"></span></p>
+    <ul class="conv-list" id="convList" hidden></ul>
+    <div class="conv-actions">
+      <button class="btn ghost" id="convHide">Свернуть</button>
+      <button class="btn primary" id="convMain" hidden>Скачать</button>
+    </div>
+  </dialog>
+
   <dialog id="devicesDlg" class="dlg">
     <form method="dialog" class="dlg-close"><button class="remove" aria-label="Закрыть">×</button></form>
     <h2>BullConvert на других устройствах</h2>

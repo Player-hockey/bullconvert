@@ -3970,7 +3970,11 @@ function buildRow(item) {
 
   const action = document.createElement('button');
   action.className = 'btn action';
-  action.onclick = () => (item.result ? download(item.result) : convertItem(item));
+  action.onclick = () => {
+    if (item.result) return download(item.result);
+    convUI.start([item]);
+    convertItem(item);
+  };
 
   const remove = document.createElement('button');
   remove.className = 'remove';
@@ -3999,6 +4003,7 @@ function removeItem(item, keepDom = false) {
 }
 
 function refreshRow(item) {
+  if (typeof convUI !== 'undefined') convUI.track(item);
   const { badge, meta, progress, action, target } = item.el;
   badge.className = 'badge ' + (item.cat || '');
   badge.textContent = item.ext || '?';
@@ -4059,6 +4064,8 @@ function refreshRow(item) {
 }
 
 function setProgress(item, p) {
+  item._p = p == null ? null : Math.min(1, p);
+  if (typeof convUI !== 'undefined') convUI.track(item);
   const { progress, bar } = item.el;
   if (p == null) { progress.classList.add('indet'); bar.style.width = ''; }
   else { progress.classList.remove('indet'); bar.style.width = Math.round(Math.min(1, p) * 100) + '%'; }
@@ -4169,7 +4176,7 @@ async function convertItem(item) {
   refreshRow(item);
   setProgress(item, null);
   const onProgress = (p) => setProgress(item, p);
-  const onStatus = (text) => { item.workText = text; item.el.meta.textContent = text; };
+  const onStatus = (text) => { item.workText = text; item.el.meta.textContent = text; convUI.track(item); };
   const opts = { ...getOptions(), trim: item.trim || null };
   const started = performance.now();
   if (item.maxKB) opts.maxKB = item.maxKB;
@@ -4291,7 +4298,112 @@ const PARALLEL = IS_IOS ? 1 : Math.max(1, Math.min(3, Math.floor((navigator.hard
 const heavyItem = (it) => it.cat === 'media' || it.cat === 'cad' || it.file.size > 50 * 1048576
   || ['nobg', 'spdf', 'gost'].includes(it.target) || (it.cat === 'image' && ['txt', 'docx', 'xlsx'].includes(it.target))
   || (canon(it.ext) === 'pdf' && ['xlsx', 'docx'].includes(it.target));
+/* ====================== Окно конвертации ======================
+ * Отдельное окно с анимацией «файл → файл»: текущий файл, этап, общий ход, время, список файлов.
+ * «Свернуть» — работа продолжается в списке; в конце — «Скачать» (или ZIP для нескольких файлов).
+ */
+var convUI = (() => {
+  const dlg = $('convDlg');
+  if (!dlg) return { start() {}, track() {} };
+  const S = { items: [], t0: 0, timer: 0, shownAt: 0, finishTimer: 0, last: null };
+  const CAT_COLOR = { image: 'var(--img)', data: 'var(--data)', doc: 'var(--doc)', media: 'var(--media)', font: 'var(--font)', cad: '#c2255c', archive: '#5f3dc4' };
+  const fmtT = (ms) => { const s = Math.floor(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+  const statusOf = (it) => (it.status === 'done' ? 'done' : it.status === 'error' ? 'error' : it.status === 'work' ? 'work' : 'wait');
+
+  function start(list) {
+    list = list.filter((i) => i.cat && i.cat !== 'archive');
+    if (!list.length || TEST_MODE) return;
+    const running = dlg.open && S.items.some((i) => i.status === 'work' || i.status === 'idle');
+    if (running) { for (const i of list) if (!S.items.includes(i)) S.items.push(i); }
+    else { S.items = list.slice(); S.t0 = performance.now(); S.last = null; }
+    S.shownAt = performance.now();
+    clearTimeout(S.finishTimer);
+    $('convStage').dataset.state = 'work';
+    if (!dlg.open) dlg.showModal();
+    clearInterval(S.timer);
+    S.timer = setInterval(render, 250);
+    render();
+  }
+
+  function track(item) {
+    if (dlg.open && S.items.includes(item)) render();
+  }
+
+  function render() {
+    const its = S.items, total = its.length;
+    if (!total) return;
+    const done = its.filter((i) => i.status === 'done').length, errs = its.filter((i) => i.status === 'error').length;
+    const finished = done + errs === total;
+    const cur = its.find((i) => i.status === 'work') || S.last || its.find((i) => i.status === 'idle') || its[total - 1];
+    if (cur && cur.status === 'work') S.last = cur;
+    const stage = $('convStage');
+    // анимация «работы» показывается хотя бы полсекунды, даже если результат был готов заранее
+    const minShow = performance.now() - S.shownAt < 650;
+    const state = finished && !minShow ? (errs === total ? 'error' : 'done') : 'work';
+    if (finished && minShow) { clearTimeout(S.finishTimer); S.finishTimer = setTimeout(render, 680 - (performance.now() - S.shownAt)); }
+    stage.dataset.state = state;
+    if (cur) {
+      $('convFrom').textContent = (cur.ext || '?').toUpperCase().slice(0, 5);
+      $('convTo').textContent = targetLabel(cur.target || '').split(' ')[0].slice(0, 6) || (cur.target || '').toUpperCase();
+      stage.style.setProperty('--c-from', CAT_COLOR[cur.cat] || 'var(--doc)');
+    }
+    // доля: готовые файлы + доля текущего
+    const p = cur && cur.status === 'work' && cur._p != null ? cur._p : null;
+    const frac = (done + errs + (state === 'work' && p != null ? p : 0)) / total;
+    const indet = state === 'work' && total === 1 && p == null;
+    stage.toggleAttribute('data-indet', indet);
+    $('convFill').style.height = state === 'work' ? Math.round((total > 1 ? frac : (p || 0)) * 100) + '%' : '';
+    const bar = $('convBar');
+    bar.classList.toggle('indet', indet);
+    bar.classList.toggle('done', state !== 'work');
+    $('convBarFill').style.width = (state === 'work' ? Math.max(4, Math.round(frac * 100)) : 100) + '%';
+    // тексты
+    if (state === 'work') {
+      $('convTitle').textContent = total > 1 ? `Конвертация ${Math.min(total, done + errs + 1)} из ${total}` : 'Конвертация…';
+      $('convName').textContent = cur ? cur.file.name : '';
+      $('convStatus').textContent = cur && cur.status === 'work' ? (cur.workText || 'Конвертация…') : 'Подготовка…';
+    } else {
+      const ok = its.filter((i) => i.status === 'done');
+      const size = ok.reduce((a, i) => a + (i.result ? i.result.blob.size : 0), 0);
+      $('convTitle').textContent = errs === total ? 'Не получилось' : errs ? 'Готово, но не всё' : 'Готово!';
+      $('convName').textContent = total === 1 ? (ok[0] ? ok[0].result.name : its[0].file.name) : `${done} ${done === 1 ? 'файл' : done < 5 && done > 0 ? 'файла' : 'файлов'} · ${formatSize(size)}`;
+      const warn = ok.length === 1 && ok[0].result.warn ? ok[0].result.warn : '';
+      $('convStatus').textContent = errs === total && total === 1 ? its[0].error : errs ? `Ошибок: ${errs} — подробности в списке` : (warn || (total === 1 ? formatSize(size) : 'Все файлы сконвертированы'));
+    }
+    $('convCount').textContent = total > 1 ? `Готово ${done} из ${total}${errs ? ` · ошибок ${errs}` : ''}` : '';
+    $('convTime').textContent = fmtT((finished ? (S.tEnd || (S.tEnd = performance.now())) : (S.tEnd = 0, performance.now())) - S.t0);
+    // список
+    const list = $('convList');
+    list.hidden = total < 2;
+    if (total > 1) {
+      list.innerHTML = its.map((i) => {
+        const st = statusOf(i);
+        const right = st === 'done' ? formatSize(i.result.blob.size) : st === 'error' ? 'ошибка' : st === 'work' ? (i._p != null ? Math.round(i._p * 100) + '%' : '…') : `${(i.ext || '').toUpperCase()} → ${(i.target || '').toUpperCase()}`;
+        return `<li data-s="${st}" title="${escapeHtml(i.error || '')}"><span class="ic"></span><span class="n">${escapeHtml(i.file.name)}</span><span class="s">${escapeHtml(right)}</span></li>`;
+      }).join('');
+    }
+    // кнопки
+    const main = $('convMain');
+    const okCount = done;
+    main.hidden = state === 'work' || !okCount;
+    main.textContent = okCount > 1 ? '⤓ Скачать всё (ZIP)' : '⤓ Скачать';
+    $('convHide').textContent = state === 'work' ? 'Свернуть' : 'Закрыть';
+    if (state !== 'work') { clearInterval(S.timer); if (!main.hidden) main.focus(); }
+  }
+
+  $('convHide').onclick = () => dlg.close();
+  $('convMain').onclick = () => {
+    const ok = S.items.filter((i) => i.status === 'done');
+    if (ok.length === 1) download(ok[0].result);
+    else if (ok.length > 1) $('zipAll').click();
+    dlg.close();
+  };
+  dlg.addEventListener('close', () => { if (!S.items.some((i) => i.status === 'work')) clearInterval(S.timer); });
+  return { start, track };
+})();
+
 $('convertAll').onclick = async () => {
+  convUI.start(items.filter((i) => i.cat && i.cat !== 'archive' && i.status !== 'done' && i.status !== 'work'));
   const running = new Set();
   const start = (item) => { const p = convertItem(item).finally(() => running.delete(p)); running.add(p); };
   for (const item of [...items]) {
