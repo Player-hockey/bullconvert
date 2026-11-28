@@ -511,8 +511,8 @@ async function translateItem(item) {
 /* ------------------------------ Согласие с Политикой конфиденциальности ------------------------------ */
 
 // редакция Политики: при её изменении согласие запрашивается заново
-const CONSENT_VERSION = '2026-11-28.4'; // ред. 4: учёт реального использования (пары форматов, результат, инструменты, устройство)
-const CONSENT_DOC = 'редакция 2 от 28 ноября 2026 г.';
+const CONSENT_VERSION = '2026-11-28.5'; // ред. 5: отметка о согласии (номер, редакция, дата) передаётся Владельцу — журнал согласий
+const CONSENT_DOC = 'редакция 3 от 28 ноября 2026 г.';
 function hasConsent() {
   try { const c = JSON.parse(localStorage.getItem('bcConsent') || 'null'); return !!c && c.v === CONSENT_VERSION; } catch { return false; }
 }
@@ -532,7 +532,7 @@ function hasConsent() {
     const text = '«Я ознакомлен(а) с Политикой конфиденциальности»; «Я даю согласие на обработку персональных данных на условиях Согласия»';
     try { localStorage.setItem('bcConsent', JSON.stringify({ v: CONSENT_VERSION, at: new Date().toISOString(), id, doc: CONSENT_DOC, text })); } catch { /* приватный режим: согласие действует до закрытия вкладки */ }
     dlg.close();
-    if (typeof statsStart === 'function') statsStart();
+    if (typeof statsStart === 'function') { statsStart(); statsConsent(id); }
   };
   $('consentNo').onclick = () => { $('consentMsg').textContent = 'Без согласия использование BullConvert невозможно. Вы можете закрыть страницу.'; };
   dlg.showModal();
@@ -547,9 +547,18 @@ function hasConsent() {
  */
 const STATS = {
   server: !location.hostname.endsWith('github.io') && location.protocol.startsWith('http') && !['localhost', '127.0.0.1', 'bullconvert.localhost'].includes(location.hostname),
+  // компьютер владельца: его собственные конвертации считаются отдельно («ваши», не посетители)
+  own: location.protocol.startsWith('http') && ['localhost', '127.0.0.1', 'bullconvert.localhost'].includes(location.hostname),
   gc: location.hostname.endsWith('github.io') && typeof SITE_CONFIG !== 'undefined' && !!SITE_CONFIG.goatcounter,
   started: false,
+  queue: [],   // события до загрузки счётчика (результат бывает готов раньше, чем загрузится count.js)
 };
+function gcSend(path, title) {
+  if (!STATS.gc) return;
+  if (window.goatcounter && window.goatcounter.count) {
+    try { window.goatcounter.count({ path, title, event: true }); } catch { /* счётчик недоступен */ }
+  } else STATS.queue.push([path, title]);
+}
 function statsStart() {
   if (STATS.started || !hasConsent() || TEST_MODE) return;
   STATS.started = true;
@@ -558,9 +567,18 @@ function statsStart() {
     s.async = true;
     s.src = 'vendor/goatcounter/count.js';
     s.dataset.goatcounter = `https://${SITE_CONFIG.goatcounter}.goatcounter.com/count`;
+    s.onload = () => { const q = STATS.queue.splice(0); for (const [p, t] of q) gcSend(p, t); };
     document.head.appendChild(s);
   }
   if (STATS.server) fetch('/api/stat?e=visit', { method: 'POST', keepalive: true }).catch(() => {});
+}
+/** Отметка о согласии уходит Владельцу: случайный номер (не связан с личностью), редакция, дата — журнал согласий в панели администратора */
+function statsConsent(id) {
+  const v = CONSENT_VERSION.split('.').pop();
+  const short = String(id || '').replace(/[^A-Z0-9-]/gi, '').toUpperCase().slice(0, 36);
+  if (!short || TEST_MODE) return;
+  gcSend(`consent-${v}-${short}`, `Согласие (ред. ${v})`);
+  if (STATS.server || STATS.own) fetch(`/api/stat?e=consent&id=${encodeURIComponent(short)}&v=${encodeURIComponent(v)}`, { method: 'POST', keepalive: true }).catch(() => {});
 }
 /**
  * Реальное использование (видит администратор): что во что переводят, удалось ли, было ли долго,
@@ -570,10 +588,8 @@ function statsStart() {
 const statFmt = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 10) || 'x';
 function statsUse(path, title) {
   if (!STATS.started) return;
-  if (STATS.gc && window.goatcounter && window.goatcounter.count) {
-    try { window.goatcounter.count({ path, title, event: true }); } catch { /* счётчик недоступен */ }
-  }
-  if (STATS.server) fetch(`/api/stat?e=use&p=${encodeURIComponent(path)}`, { method: 'POST', keepalive: true }).catch(() => {});
+  gcSend(path, title);
+  if (STATS.server || STATS.own) fetch(`/api/stat?e=use&p=${encodeURIComponent(path)}`, { method: 'POST', keepalive: true }).catch(() => {});
   // один раз за сеанс — кто реально пользуется: телефон или компьютер, установленное приложение или сайт
   if (!STATS.who) {
     STATS.who = true;
