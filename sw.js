@@ -1,6 +1,6 @@
 // BullConvert service worker: приложение открывается без сети,
 // а библиотеки из vendor/ после первого использования берутся из кэша.
-const VERSION = 'bc-v30';
+const VERSION = 'bc-v31';
 const SHELL = `${VERSION}-shell`;
 // Библиотеки в vendor/ лежат по путям с номером версии — их кэш не сбрасывается при обновлении
 const LIBS = 'bc-vendor-1';
@@ -9,8 +9,14 @@ const SHELL_FILES = [
   'bullconvert.svg', 'bullconvert.ico', 'icon-192.png', 'icon-512.png', 'pdftools.js', 'extras.js', 'i18n.js', 'office.js', 'docx.js', 'formats.js', 'formats2.js', 'math.js', 'sign.js', 'xlsx.js', 'scan.js', 'dxf.js', 'privacy.html', 'consent.html', 'site-config.js',
 ];
 
+// На публичном сайте файлы программы берутся из кэша (мгновенное открытие); на своём сервере — из сети
+const CACHE_FIRST = self.location.hostname.endsWith('github.io');
+
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(SHELL).then((c) => c.addAll(SHELL_FILES)).then(() => self.skipWaiting()));
+  // cache: 'reload' — мимо HTTP-кэша браузера, чтобы новая версия не смешалась со старыми файлами
+  e.waitUntil(caches.open(SHELL)
+    .then((c) => c.addAll(SHELL_FILES.map((f) => new Request(f, { cache: 'reload' }))))
+    .then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {
@@ -51,7 +57,27 @@ self.addEventListener('fetch', (e) => {
     return;
   }
 
-  // Свои файлы: сначала сеть (чтобы обновления приходили сразу), без сети — кэш
+  // Публичный сайт: файлы программы — сразу из кэша этой версии. Страница открывается мгновенно
+  // даже при медленной или пропадающей сети. Новая версия приходит целиком: браузер сам проверяет sw.js,
+  // новый service worker заранее скачивает все файлы, и при следующем открытии работает уже она.
+  if (url.origin === location.origin && CACHE_FIRST) {
+    e.respondWith((async () => {
+      const cache = await caches.open(SHELL);
+      const key = req.mode === 'navigate' && /\/$/.test(url.pathname) ? 'index.html' : req;
+      const cached = await cache.match(key, { ignoreSearch: true });
+      if (cached) return isolate(cached);
+      try {
+        const res = await fetch(req);
+        if (res.ok && res.status === 200) cache.put(req, res.clone());
+        return isolate(res);
+      } catch {
+        return isolate((await caches.match(req, { ignoreSearch: true })) || (await cache.match('index.html')));
+      }
+    })());
+    return;
+  }
+
+  // Компьютер владельца и домашняя сеть (быстрый локальный сервер): сначала сеть — правки видны сразу, без сети — кэш
   if (url.origin === location.origin) {
     e.respondWith((async () => {
       try {

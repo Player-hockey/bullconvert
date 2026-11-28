@@ -3774,6 +3774,34 @@ async function addFiles(entries, parentPath = '', depth = 0) {
 
 /** Пока пользователь выбирает формат, заранее загружаем нужные модули — конвертация начнётся без ожидания */
 const prefetched = new Set();
+/**
+ * Фоновая подготовка: когда страница открыта и браузер свободен, самые нужные библиотеки
+ * (PDF, Word, Excel, создание PDF и шрифты) тихо скачиваются в кэш устройства по одной.
+ * Первая конвертация потом не ждёт скачивания. Не выполняется в режиме экономии трафика и в мобильной сети.
+ */
+function warmLibraries() {
+  if (TEST_MODE || !('caches' in window) || !navigator.serviceWorker || !navigator.serviceWorker.controller) return;
+  const c = navigator.connection || {};
+  if (c.saveData || /2g/.test(c.effectiveType || '') || c.type === 'cellular') return;
+  const urls = ['pdfjs', 'pdfjsWorker', 'jszip', 'mammoth', 'xlsx', 'pdfmake', 'pdfmakeFonts', 'htmlToPdfmake', 'jspdf', 'pdflib', 'fontkit', 'turndown', 'marked']
+    .map((k) => CDN[k]).filter(Boolean);
+  if (typeof DOCX_FONTS !== 'undefined' && typeof docxFontUrl === 'function') {
+    for (const f of Object.keys(DOCX_FONTS)) for (const st of Object.keys(DOCX_FONT_STYLES)) urls.push(docxFontUrl(f, st));
+  }
+  (async () => {
+    const libs = await caches.open('bc-vendor-1');
+    for (const u of urls) {
+      if (document.hidden) await new Promise((r) => document.addEventListener('visibilitychange', r, { once: true }));
+      try {
+        const abs = new URL(u, location.href).href;
+        if (await libs.match(abs)) continue;
+        await fetch(abs, { priority: 'low' }).then((r) => r.arrayBuffer()); // service worker кладёт в кэш
+      } catch { return; } // нет сети — в следующий раз
+    }
+  })();
+}
+window.addEventListener('load', () => setTimeout(() => (window.requestIdleCallback || ((f) => f()))(warmLibraries), 3000));
+
 let kompasWarmed = false;
 function prefetchFor(item) {
   if (!item || !item.cat || !item.target) return;
