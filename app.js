@@ -3585,11 +3585,11 @@ async function serverPost(path, file) {
 const OFFICE_EXACT = { doc: ['pdf', 'docx', 'rtf', 'odt', 'txt'], ppt: ['pdf', 'pptx', 'jpg'], pptx: ['pdf', 'jpg'], docx: ['pdf'], rtf: ['pdf'], odt: ['pdf'] };
 // Что умеет браузер сам — запасной путь, если Office занят, задал вопрос или не установлен
 const BROWSER_OK = { doc: ['pdf', 'docx', 'txt', 'rtf', 'odt'], ppt: ['pdf'], pptx: ['pdf', 'jpg'], docx: ['pdf'], rtf: ['pdf'], odt: ['pdf'] };
-// Word/PowerPoint ждёт ответа на вопрос на экране — полчаса не обращаемся к этой программе,
+// Word/PowerPoint ждёт ответа на вопрос на экране — 10 минут не обращаемся к этой программе,
 // чтобы не ждать каждый раз (запоминается и после перезагрузки страницы)
 const officeApp = (c) => (['ppt', 'pptx'].includes(c) ? 'powerpoint' : 'word');
 const officeBlocked = (app) => { try { return Date.now() < +(localStorage.getItem('bcOfficeBlocked_' + app) || 0); } catch { return false; } };
-const setOfficeBlocked = (app) => { try { localStorage.setItem('bcOfficeBlocked_' + app, String(Date.now() + 30 * 60 * 1000)); } catch { /* приватный режим */ } };
+const setOfficeBlocked = (app) => { try { localStorage.setItem('bcOfficeBlocked_' + app, String(Date.now() + 10 * 60 * 1000)); } catch { /* приватный режим */ } };
 
 /** Документы: старые DOC/PPT и слайды PPTX — сначала через Office (если есть), иначе или при сбое — в браузере */
 async function convertDocument(item, opts, onProgress, onStatus) {
@@ -3603,7 +3603,11 @@ async function convertDocument(item, opts, onProgress, onStatus) {
   const viaOffice = pcFeatures && officeAvailable && !item.editedHtml && (OFFICE_EXACT[c] || []).includes(target) && !(canBrowser && officeBlocked(app));
   if (!viaOffice) return browser();
   try {
-    return await convertOffice(item, onStatus);
+    // Word обычно отвечает за 1–2 секунды; если он завис, а браузер умеет сам, — не ждём дольше 20 секунд
+    const office = convertOffice(item, onStatus);
+    if (!canBrowser) return await office;
+    office.catch(() => {});
+    return await Promise.race([office, new Promise((_, rej) => setTimeout(() => rej(new Error('OFFICE_SLOW')), 20000))]);
   } catch (e) {
     if (e && e.message === SERVER_ERRORS.OFFICE_BLOCKED) setOfficeBlocked(app);
     if (!canBrowser) throw e;
@@ -3770,9 +3774,15 @@ async function addFiles(entries, parentPath = '', depth = 0) {
 
 /** Пока пользователь выбирает формат, заранее загружаем нужные модули — конвертация начнётся без ожидания */
 const prefetched = new Set();
+let kompasWarmed = false;
 function prefetchFor(item) {
   if (!item || !item.cat || !item.target) return;
   const e = canon(item.ext), t = item.target, libs = [];
+  // чертёж КОМПАС на компьютере владельца: КОМПАС запускается заранее (первый запуск — до минуты)
+  if (item.cat === 'cad' && pcFeatures && !TEST_MODE && !kompasWarmed && e !== 'dxf') {
+    kompasWarmed = true;
+    fetch('/api/warm?app=kompas', { method: 'POST' }).catch(() => { kompasWarmed = false; });
+  }
   if (e === 'pdf' || (item.cat === 'doc' && ['png', 'jpg'].includes(t))) libs.push('pdfjs');
   if (['docx', 'odt', 'epub', 'pptx', 'xlsx', 'ods'].includes(e) || ['docx', 'gost', 'epub', 'xlsx'].includes(t)) libs.push('jszip');
   if (e === 'docx') libs.push('mammoth');
@@ -4051,6 +4061,7 @@ async function convertItem(item) {
   const onProgress = (p) => setProgress(item, p);
   const onStatus = (text) => { item.workText = text; item.el.meta.textContent = text; };
   const opts = { ...getOptions(), trim: item.trim || null };
+  const started = performance.now();
   if (item.maxKB) opts.maxKB = item.maxKB;
   const { file, ext, target } = item;
   try {
@@ -4079,17 +4090,21 @@ async function convertItem(item) {
     item.result = { blob, name: `${outputName(item, outExt)}${res.suffix || ''}.${outExt}`, path: item.path, note: res.note, warn: res.warn };
     item.status = 'done';
     if (typeof addHistory === 'function') addHistory(item.result).catch(() => {});
-    if (typeof statsConvert === 'function') statsConvert(target);
+    if (typeof statsConvert === 'function') statsConvert(target, ext, true, performance.now() - started);
   } catch (e) {
     console.error(e);
     item.status = 'error';
     item.error = friendlyError(e, item.ext);
+    if (typeof statsConvert === 'function') statsConvert(target, ext, false);
   }
   refreshRow(item);
   updateToolbar();
 }
 
 function download({ blob, name }) {
+  // результат инструмента (объединить, сжать, подписать…) сохранён — это реальное использование
+  const tools = document.getElementById('toolsDlg');
+  if (tools && tools.open && typeof statsTool === 'function' && typeof T !== 'undefined') statsTool(T.tab);
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = name;

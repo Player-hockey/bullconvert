@@ -511,8 +511,8 @@ async function translateItem(item) {
 /* ------------------------------ Согласие с Политикой конфиденциальности ------------------------------ */
 
 // редакция Политики: при её изменении согласие запрашивается заново
-const CONSENT_VERSION = '2026-11-22.3'; // ред. 3: Согласие — отдельный документ (consent.html)
-const CONSENT_DOC = 'редакция 1 от 22 ноября 2026 г.';
+const CONSENT_VERSION = '2026-11-28.4'; // ред. 4: учёт реального использования (пары форматов, результат, инструменты, устройство)
+const CONSENT_DOC = 'редакция 2 от 28 ноября 2026 г.';
 function hasConsent() {
   try { const c = JSON.parse(localStorage.getItem('bcConsent') || 'null'); return !!c && c.v === CONSENT_VERSION; } catch { return false; }
 }
@@ -562,13 +562,35 @@ function statsStart() {
   }
   if (STATS.server) fetch('/api/stat?e=visit', { method: 'POST', keepalive: true }).catch(() => {});
 }
-/** Конвертация в формат target (передаётся только сам формат) */
-function statsConvert(target) {
+/**
+ * Реальное использование (видит администратор): что во что переводят, удалось ли, было ли долго,
+ * какими инструментами пользуются и с каких устройств. Передаются только форматы и названия —
+ * не файлы, не их имена и не содержимое.
+ */
+const statFmt = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 10) || 'x';
+function statsUse(path, title) {
   if (!STATS.started) return;
-  const t = String(target || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 10);
   if (STATS.gc && window.goatcounter && window.goatcounter.count) {
-    try { window.goatcounter.count({ path: `convert-${t}`, title: `Конвертация в ${t.toUpperCase()}`, event: true }); } catch { /* счётчик недоступен */ }
+    try { window.goatcounter.count({ path, title, event: true }); } catch { /* счётчик недоступен */ }
   }
-  if (STATS.server) fetch(`/api/stat?e=convert&t=${encodeURIComponent(t)}`, { method: 'POST', keepalive: true }).catch(() => {});
+  if (STATS.server) fetch(`/api/stat?e=use&p=${encodeURIComponent(path)}`, { method: 'POST', keepalive: true }).catch(() => {});
+  // один раз за сеанс — кто реально пользуется: телефон или компьютер, установленное приложение или сайт
+  if (!STATS.who) {
+    STATS.who = true;
+    const dev = /Android|iPhone|iPad|iPod|Mobi/i.test(navigator.userAgent) ? 'mobile' : 'desktop';
+    const app = (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone ? 'app' : 'web';
+    statsUse(`use-who-${dev}-${app}`, `Пользователь: ${dev === 'mobile' ? 'телефон' : 'компьютер'}, ${app === 'app' ? 'приложение' : 'сайт'}`);
+  }
+}
+/** Конвертация from → target: ok — удалась ли, ms — сколько заняла */
+function statsConvert(target, from, ok = true, ms = 0) {
+  const t = statFmt(target), f = statFmt(from);
+  statsUse(`use-${ok ? 'ok' : 'err'}-${f}-${t}`, `${ok ? 'Конвертация' : 'Ошибка'} ${f.toUpperCase()} → ${t.toUpperCase()}`);
+  if (ok && ms > 15000) statsUse(`use-slow-${f}-${t}`, `Долго (>15 с) ${f.toUpperCase()} → ${t.toUpperCase()}`);
+}
+/** Инструмент (объединить PDF, сжать, подпись…) — когда результат сохранён */
+function statsTool(name) {
+  const n = String(name || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12);
+  if (n) statsUse(`use-tool-${n}`, `Инструмент: ${n}`);
 }
 statsStart();
