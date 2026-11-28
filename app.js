@@ -46,9 +46,12 @@ const PDFJS_OPTS = () => ({ cMapUrl: vendorUrl('npm/pdfjs-dist@3.11.174/cmaps/')
   standardFontDataUrl: vendorUrl('npm/pdfjs-dist@3.11.174/standard_fonts/') });
 
 const libPromises = {};
+// библиотеки, которые дополняют другую и должны загружаться строго после неё
+const LIB_DEPS = { pdfmakeFonts: ['pdfmake'], htmlToPdfmake: ['pdfmake'], fontkit: ['pdflib'], emf: ['wmf'] };
 function loadLib(name) {
   if (!libPromises[name]) {
-    libPromises[name] = new Promise((resolve, reject) => {
+    const deps = LIB_DEPS[name] || [];
+    libPromises[name] = (deps.length ? Promise.all(deps.map(loadLib)) : Promise.resolve()).then(() => new Promise((resolve, reject) => {
       const s = document.createElement('script');
       s.src = CDN[name];
       s.onload = resolve;
@@ -58,7 +61,8 @@ function loadLib(name) {
         reject(new Error(`Не удалось загрузить библиотеку «${name}». Обновите страницу.`));
       };
       document.head.appendChild(s);
-    });
+    }));
+    libPromises[name].catch(() => { delete libPromises[name]; });
   }
   return libPromises[name];
 }
@@ -218,6 +222,17 @@ function decodeText(input) {
   catch { return new TextDecoder('windows-1251').decode(u8); }
 }
 const readText = async (file) => decodeText(new Uint8Array(await file.arrayBuffer()));
+
+// «Точно как в Word» (только на компьютере владельца): запоминается в браузере
+(() => {
+  const box = document.getElementById('exactOffice');
+  if (!box) return;
+  try { box.checked = localStorage.getItem('bcExactOffice') === '1'; } catch { /* приватный режим */ }
+  box.onchange = () => {
+    try { localStorage.setItem('bcExactOffice', box.checked ? '1' : '0'); } catch { /* приватный режим */ }
+    if (typeof items !== 'undefined') items.forEach((i) => { if (i.status === 'idle') prefetchFor(i); });
+  };
+})();
 
 function getOptions() {
   const mw = parseInt(document.getElementById('maxWidth').value, 10);
@@ -3588,6 +3603,11 @@ const BROWSER_OK = { doc: ['pdf', 'docx', 'txt', 'rtf', 'odt'], ppt: ['pdf'], pp
 // Word/PowerPoint ждёт ответа на вопрос на экране — 10 минут не обращаемся к этой программе,
 // чтобы не ждать каждый раз (запоминается и после перезагрузки страницы)
 const officeApp = (c) => (['ppt', 'pptx'].includes(c) ? 'powerpoint' : 'word');
+// Основной путь у всех — встроенный конвертер (Word не нужен). Office на компьютере владельца — только для
+// старых DOC/PPT (их браузер переводит проще) или по галочке «Точно как в Word» в настройках.
+const exactOffice = () => { try { return localStorage.getItem('bcExactOffice') === '1'; } catch { return false; } };
+const usesOffice = (c, target) => pcFeatures && officeAvailable && (OFFICE_EXACT[c] || []).includes(target)
+  && (['doc', 'ppt'].includes(c) || exactOffice());
 const officeBlocked = (app) => { try { return Date.now() < +(localStorage.getItem('bcOfficeBlocked_' + app) || 0); } catch { return false; } };
 const setOfficeBlocked = (app) => { try { localStorage.setItem('bcOfficeBlocked_' + app, String(Date.now() + 10 * 60 * 1000)); } catch { /* приватный режим */ } };
 
@@ -3600,7 +3620,7 @@ async function convertDocument(item, opts, onProgress, onStatus) {
     : convertDoc(file, ext, target, opts, onProgress, onStatus, item.editedHtml));
   const app = officeApp(c);
   const canBrowser = (BROWSER_OK[c] || []).includes(target);
-  const viaOffice = pcFeatures && officeAvailable && !item.editedHtml && (OFFICE_EXACT[c] || []).includes(target) && !(canBrowser && officeBlocked(app));
+  const viaOffice = usesOffice(c, target) && !item.editedHtml && !(canBrowser && officeBlocked(app));
   if (!viaOffice) return browser();
   try {
     // Word обычно отвечает за 1–2 секунды; если он завис, а браузер умеет сам, — не ждём дольше 20 секунд
@@ -3803,9 +3823,17 @@ function warmLibraries() {
 window.addEventListener('load', () => setTimeout(() => (window.requestIdleCallback || ((f) => f()))(warmLibraries), 3000));
 
 let kompasWarmed = false;
+const officeWarmed = new Set();
 function prefetchFor(item) {
   if (!item || !item.cat || !item.target) return;
   const e = canon(item.ext), t = item.target, libs = [];
+  // результат начинает готовиться сразу (в фоне)
+  setTimeout(() => speculate(item), 0);
+  // файл пойдёт через Word/PowerPoint — запускаем его заранее (держится открытым 10 минут)
+  if (!TEST_MODE && usesOffice(e, t)) {
+    const app = officeApp(e);
+    if (!officeWarmed.has(app)) { officeWarmed.add(app); fetch(`/api/warm?app=${app}`, { method: 'POST' }).catch(() => officeWarmed.delete(app)); }
+  }
   // чертёж КОМПАС на компьютере владельца: КОМПАС запускается заранее (первый запуск — до минуты)
   if (item.cat === 'cad' && pcFeatures && !TEST_MODE && !kompasWarmed && e !== 'dxf') {
     kompasWarmed = true;
@@ -4079,6 +4107,60 @@ async function convertFileToRaw(file, target, onStatus = () => {}) {
   return res instanceof Blob ? res : res.blob;
 }
 
+/** Сама конвертация одного файла из списка (без отображения) */
+async function runConversion(item, opts, onProgress, onStatus) {
+  const { file, ext, target } = item;
+  if (target === 'spdf') {
+    const src = item.editedImage ? new File([item.editedImage], item.outBase + '.png', { type: 'image/png' }) : file;
+    return searchablePdf(src, item.editedImage ? 'png' : canon(ext), onProgress, onStatus);
+  }
+  if (item.cat === 'image' && target === 'xlsx') {
+    const src = item.editedImage ? new File([item.editedImage], item.outBase + '.png', { type: 'image/png' }) : file;
+    return imageToXlsx(src, item.editedImage ? 'png' : canon(ext), opts, onProgress, onStatus);
+  }
+  switch (item.cat) {
+    case 'image':
+      // фото, отредактированное в конвертере (обрезка, поворот, размер, фон), хранится как PNG
+      return item.editedImage
+        ? convertImage(new File([item.editedImage], item.outBase + '.png', { type: 'image/png' }), 'png', target, opts, onProgress, onStatus)
+        : convertImage(file, canon(ext), target, opts, onProgress, onStatus);
+    case 'data':  return convertData(file, ext, target);
+    case 'doc':   return convertDocument(item, opts, onProgress, onStatus);
+    case 'media': return convertMedia(file, ext, target, opts, onProgress, onStatus);
+    case 'font':  return convertFont(file, ext, target, opts, onStatus);
+    case 'cad':   return convertDrawing(item, opts, onStatus);
+  }
+  throw new Error('Неизвестный тип файла.');
+}
+
+/**
+ * Конвертация заранее: как только файл добавлен и формат выбран, результат тихо готовится в фоне
+ * (по одному файлу, пока браузер свободен). К нажатию «Конвертировать» он обычно уже готов — сохранение мгновенное.
+ * Только быстрые и лёгкие случаи: без распознавания текста, нейросетей, видео, чертежей и правок вручную.
+ */
+const specKey = (item, opts) => `${item.target}|${JSON.stringify(opts)}|${exactOffice() ? 1 : 0}`;
+let specQueue = Promise.resolve();
+function speculate(item) {
+  if (TEST_MODE || !item || !item.cat || !item.target || item.status !== 'idle') return;
+  if (!['doc', 'data', 'image', 'font'].includes(item.cat)) return;
+  if (['spdf', 'nobg', 'gost', 'frames'].includes(item.target)) return;
+  if (item.cat === 'image' && ['txt', 'docx', 'xlsx'].includes(item.target)) return;  // распознавание текста — тяжело
+  if (item.editedImage || item.editedHtml || item.trim || item.maxKB || item.file.size > 30 * 1024 * 1024 || !item.file.size) return;
+  if (item.cat === 'doc' && ['pdf', 'djvu'].includes(canon(item.ext)) && item.file.size > 5 * 1024 * 1024) return; // большие сканы
+  const opts = { ...getOptions(), trim: null };
+  const key = specKey(item, opts);
+  if (item.spec && item.spec.key === key) return;
+  const s = { key, started: false, promise: null };
+  s.promise = specQueue.then(() => {
+    if (item.spec !== s || item.status !== 'idle') throw new Error('cancelled'); // файл уже конвертируют или формат сменили
+    s.started = true;
+    return runConversion(item, opts, () => {}, () => {});
+  });
+  s.promise.catch(() => {});
+  specQueue = s.promise.catch(() => {});
+  item.spec = s;
+}
+
 async function convertItem(item) {
   if (!item.cat || !item.target || item.status === 'work' || item.cat === 'archive') return;
   if (!item.file.size) { item.status = 'error'; item.error = 'Файл пустой (0 байт).'; refreshRow(item); updateToolbar(); return; }
@@ -4091,28 +4173,16 @@ async function convertItem(item) {
   const opts = { ...getOptions(), trim: item.trim || null };
   const started = performance.now();
   if (item.maxKB) opts.maxKB = item.maxKB;
-  const { file, ext, target } = item;
+  const { ext, target } = item;
   try {
     let res;
-    if (target === 'spdf') {
-      const src = item.editedImage ? new File([item.editedImage], item.outBase + '.png', { type: 'image/png' }) : file;
-      res = await searchablePdf(src, item.editedImage ? 'png' : canon(ext), onProgress, onStatus);
-    } else if (item.cat === 'image' && target === 'xlsx') {
-      const src = item.editedImage ? new File([item.editedImage], item.outBase + '.png', { type: 'image/png' }) : file;
-      res = await imageToXlsx(src, item.editedImage ? 'png' : canon(ext), opts, onProgress, onStatus);
-    } else switch (item.cat) {
-      case 'image':
-        // фото, отредактированное в конвертере (обрезка, поворот, размер, фон), хранится как PNG
-        res = item.editedImage
-          ? await convertImage(new File([item.editedImage], item.outBase + '.png', { type: 'image/png' }), 'png', target, opts, onProgress, onStatus)
-          : await convertImage(file, canon(ext), target, opts, onProgress, onStatus);
-        break;
-      case 'data':  res = await convertData(file, ext, target); break;
-      case 'doc': res = await convertDocument(item, opts, onProgress, onStatus); break;
-      case 'media': res = await convertMedia(file, ext, target, opts, onProgress, onStatus); break;
-      case 'font': res = await convertFont(file, ext, target, opts, onStatus); break;
-      case 'cad':   res = await convertDrawing(item, opts, onStatus); break;
+    // результат уже готовится (или готов) в фоне с теми же настройками — берём его, иначе считаем сейчас
+    const spec = item.spec && item.spec.started && item.spec.key === specKey(item, opts) ? item.spec.promise : null;
+    item.spec = null;
+    if (spec) {
+      try { res = await spec; } catch { res = null; }
     }
+    if (!res) res = await runConversion(item, opts, onProgress, onStatus);
     const blob = res instanceof Blob ? res : res.blob;
     const outExt = res instanceof Blob ? target : res.ext;
     item.result = { blob, name: `${outputName(item, outExt)}${res.suffix || ''}.${outExt}`, path: item.path, note: res.note, warn: res.warn };

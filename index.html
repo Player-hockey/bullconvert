@@ -64,6 +64,9 @@
           <input id="nameTpl" placeholder="{имя}" title="Шаблон: {имя} — имя исходного файла, {дата}, {номер} — по порядку в списке, {формат}. Например: Иванов_{имя}">
           <span class="muted small">{имя}, {дата}, {номер}, {формат}</span>
         </label>
+        <label class="chk only-pc" title="Документы и презентации собираются через Microsoft Word/PowerPoint на этом компьютере — один в один как в Office, но медленнее. Без галочки всё делает встроенный конвертер (Office нужен только для старых DOC и PPT).">
+          <input type="checkbox" id="exactOffice"><span>Точно как в Word (через Microsoft Office)</span>
+        </label>
         <div class="offline-box">
           <b>Без интернета</b>
           <button id="offlineBtn" class="btn">⤓ Подготовить к работе без интернета</button>
