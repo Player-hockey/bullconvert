@@ -511,8 +511,8 @@ async function translateItem(item) {
 /* ------------------------------ Согласие с Политикой конфиденциальности ------------------------------ */
 
 // редакция Политики: при её изменении согласие запрашивается заново
-const CONSENT_VERSION = '2026-11-28.5'; // ред. 5: отметка о согласии (номер, редакция, дата) передаётся Владельцу — журнал согласий
-const CONSENT_DOC = 'редакция 3 от 28 ноября 2026 г.';
+const CONSENT_VERSION = '2026-11-29.6'; // ред. 6: ссылки на статьи 152-ФЗ, согласие на трансграничную передачу (ст. 12)
+const CONSENT_DOC = 'редакция 4 от 29 ноября 2026 г.';
 function hasConsent() {
   try { const c = JSON.parse(localStorage.getItem('bcConsent') || 'null'); return !!c && c.v === CONSENT_VERSION; } catch { return false; }
 }
