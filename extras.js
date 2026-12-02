@@ -588,7 +588,22 @@ function statsConsent(id) {
 const statFmt = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 10) || 'x';
 function statsUse(path, title) {
   if (!STATS.started) return;
-  gcSend(path, title);
+  // GoatCounter считает событие один раз на человека за сеанс: 10 конвертаций DOCX → PDF подряд
+  // дали бы 1. Поэтому к каждому повтору за день добавляется номер (use-ok-docx-pdf-2, -3…) — учитывается каждый.
+  let gcPath = path;
+  if (/^use-(ok|err|slow|tool)-/.test(path)) {
+    const day = new Date().toISOString().slice(0, 10);
+    let n = 1;
+    try {
+      const c = JSON.parse(localStorage.getItem('bcUseN') || '{}');
+      const k = day + '|' + path;
+      for (const key of Object.keys(c)) if (!key.startsWith(day)) delete c[key];
+      n = c[k] = (c[k] || 0) + 1;
+      localStorage.setItem('bcUseN', JSON.stringify(c));
+    } catch { n = (STATS.n = (STATS.n || 0) + 1); }
+    if (n > 1) gcPath = `${path}-${n}`;
+  }
+  gcSend(gcPath, title);
   if (STATS.server || STATS.own) fetch(`/api/stat?e=use&p=${encodeURIComponent(path)}`, { method: 'POST', keepalive: true }).catch(() => {});
   // один раз за сеанс — кто реально пользуется: телефон или компьютер, установленное приложение или сайт
   if (!STATS.who) {
