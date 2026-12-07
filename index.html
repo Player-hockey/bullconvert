@@ -95,6 +95,7 @@
         <div><h3>Документы</h3><p>DOCX, DOC, RTF, ODT, TXT, Markdown, HTML → <b>PDF, DOCX, DOCX по ГОСТ, ODT, RTF, EPUB, FB2, HTML, Markdown, TXT, PNG, JPG</b></p></div>
         <div><h3>PDF</h3><p>PDF → <b>DOCX, DOCX по ГОСТ, ODT, Excel, PowerPoint (слайды), PDF с поиском, TXT, Markdown, HTML, EPUB, FB2, PNG, JPG</b></p></div>
         <div><h3>DjVu</h3><p>DjVu → <b>PDF, PDF с поиском, DOCX, TXT, Markdown, HTML, EPUB, FB2, PNG, JPG</b></p></div>
+        <div><h3>Правка Word, Excel, PowerPoint</h3><p>Инструменты → <b>правка текста, ячеек и слайдов</b> прямо в файле, <b>замена текста</b> сразу во многих файлах, <b>сбор таблиц</b> в одну</p></div>
         <div><h3>Презентации</h3><p>PPTX → <b>PDF, JPG, DOCX, TXT, Markdown, HTML</b>; PPT → <b>PDF, DOCX, TXT, Markdown, HTML</b><span class="only-pc">, а также <b>PPTX, JPG</b></span>; ODP → <b>PDF, DOCX, ODT, TXT, Markdown, HTML</b></p></div>
         <div><h3>Электронные книги</h3><p>EPUB, FB2, MOBI, AZW, PRC → <b>PDF, DOCX, ODT, RTF, EPUB, FB2, TXT, Markdown, HTML, PNG, JPG</b></p></div>
         <div><h3>Фото</h3><p>HEIC, TIFF, PSD, TGA, PNG, JPG, WEBP, BMP, GIF, SVG, ICO, AVIF → <b>PNG, JPG, WEBP, PDF, PDF с поиском, PNG без фона, PPTX, GIF, TIFF, BMP, ICO, TXT, DOCX, Excel</b></p></div>
@@ -168,18 +169,24 @@
   <dialog id="toolsDlg" class="dlg tools-dlg">
     <form method="dialog" class="dlg-close"><button class="remove" aria-label="Закрыть">×</button></form>
     <h2>Инструменты</h2>
+    <nav class="tool-groups"><button class="tool-group" data-g="pdf">PDF</button><button class="tool-group" data-g="word">Word</button><button class="tool-group" data-g="excel">Excel</button><button class="tool-group" data-g="ppt">PowerPoint</button><button class="tool-group" data-g="photo">Фото и сканы</button></nav>
     <nav class="tabs">
-      <button class="tab active" data-tab="merge">Всё в один PDF</button>
-      <button class="tab" data-tab="pages">Страницы и разделение</button>
-      <button class="tab" data-tab="compress">Сжать PDF</button>
-      <button class="tab" data-tab="edit">Текст и подпись</button>
-      <button class="tab" data-tab="form">Заполнить бланк</button>
-      <button class="tab" data-tab="stamp">Номера и водяной знак</button>
-      <button class="tab" data-tab="protect">Пароль</button>
-      <button class="tab" data-tab="redact">Скрыть данные</button>
-      <button class="tab" data-tab="scan">Скан документов</button>
-      <button class="tab" data-tab="collage">Склеить фото</button>
-      <button class="tab" data-tab="compare">Сравнить</button>
+      <button class="tab" data-tab="merge" data-g="pdf">Всё в один PDF</button>
+      <button class="tab" data-tab="pages" data-g="pdf">Страницы и разделение</button>
+      <button class="tab" data-tab="compress" data-g="pdf">Сжать PDF</button>
+      <button class="tab" data-tab="edit" data-g="pdf">Текст и подпись</button>
+      <button class="tab" data-tab="form" data-g="pdf">Заполнить бланк</button>
+      <button class="tab" data-tab="stamp" data-g="pdf">Номера и водяной знак</button>
+      <button class="tab" data-tab="protect" data-g="pdf">Пароль</button>
+      <button class="tab" data-tab="redact" data-g="pdf">Скрыть данные</button>
+      <button class="tab" data-tab="wedit" data-g="word">Правка документа</button>
+      <button class="tab" data-tab="xedit" data-g="excel">Правка таблицы</button>
+      <button class="tab" data-tab="xmerge" data-g="excel">Собрать таблицы</button>
+      <button class="tab" data-tab="pedit" data-g="ppt">Правка слайдов</button>
+      <button class="tab" data-tab="replace" data-g="word excel ppt">Найти и заменить</button>
+      <button class="tab" data-tab="scan" data-g="photo">Скан документов</button>
+      <button class="tab" data-tab="collage" data-g="photo">Склеить фото</button>
+      <button class="tab" data-tab="compare" data-g="pdf word">Сравнить</button>
     </nav>
     <div id="toolBody"></div>
   </dialog>
@@ -268,6 +275,8 @@
   <script src="xlsx.js"></script>
   <script src="dxf.js"></script>
   <script src="pdftools.js"></script>
+  <script src="officetools.js"></script>
+  <script src="officetools2.js"></script>
   <script src="sign.js"></script>
   <script src="extras.js"></script>
   <script src="scan.js"></script>

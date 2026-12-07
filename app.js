@@ -4022,6 +4022,10 @@ function refreshRow(item) {
   // быстрые действия: редактирование документа и инструменты PDF
   const L = [];
   if (item.cat === 'doc' && item.ext) L.push(['doc', '✏ Редактировать текст'], ['translate', item.translated ? `🌐 Переведено (${item.translated})` : '🌐 Перевести']);
+  // правка самого файла Office (с сохранением оформления) — в «Инструментах»
+  if (['docx', 'docm'].includes(item.ext)) L.push(['wedit', '📝 Править файл Word']);
+  if (['xlsx', 'xlsm'].includes(item.ext)) L.push(['xedit', '📝 Править таблицу']);
+  if (item.ext === 'pptx') L.push(['pedit', '📝 Править слайды']);
   if (item.ext === 'pdf') L.push(['pages', '🛠 Страницы'], ['compress', '🗜 Сжать'], ['edit', '✍ Текст/подпись'], ['stamp', '# Номера/знак'], ['protect', '🔒 Пароль'], ['redact', '⬛ Скрыть данные']);
   if (item.cat === 'image' && item.ext) L.push(['img', item.editedImage ? '✂ Изменить фото (изменено)' : '✂ Обрезать, повернуть, сжать']);
   if (item.cat === 'media' && item.ext) L.push(['media', item.trim ? `✂ Обрезка ${fmtTime(item.trim.start)}–${item.trim.end ? fmtTime(item.trim.end) : 'конец'}` : '✂ Обрезать']);

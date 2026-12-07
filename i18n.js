@@ -85,6 +85,10 @@ const I18N_EN = {
   'Политикой конфиденциальности': 'Privacy Policy', 'Согласие на обработку персональных данных': 'Consent to personal data processing (in Russian)',
   'Я ознакомлен(а) с': 'I have read the', 'Я даю согласие на обработку персональных данных на условиях': 'I consent to the processing of personal data under the terms of the', 'Согласия': 'Consent',
   'Текст согласия, дата его получения и кнопка отзыва всегда доступны внизу страницы — ссылка «Согласие на обработку персональных данных».': 'The consent text, the date it was given and a withdraw button are always available at the bottom of the page — link “Consent to personal data processing”.',
+  'Фото и сканы': 'Photos & scans', 'Правка документа': 'Edit document', 'Правка таблицы': 'Edit sheet', 'Собрать таблицы': 'Combine tables', 'Правка слайдов': 'Edit slides', 'Найти и заменить': 'Find & replace',
+  '📝 Править файл Word': '📝 Edit Word file', '📝 Править таблицу': '📝 Edit sheet', '📝 Править слайды': '📝 Edit slides', 'Сохранить файл': 'Save file', 'В список для конвертации': 'Add to conversion list',
+  'Отменить все правки': 'Discard changes', 'Другой файл': 'Another file', 'Выбрать документ Word': 'Choose a Word document', 'Выбрать таблицу': 'Choose a spreadsheet', 'Выбрать презентацию': 'Choose a presentation',
+  'Заменить и скачать': 'Replace and download', '+ Ещё замена': '+ Another replacement', 'Собрать и скачать': 'Combine and download', '+ Добавить таблицы': '+ Add tables', 'Найти': 'Find',
   'Отказаться': 'Decline', 'Принять': 'Accept', 'Без согласия использование BullConvert невозможно. Вы можете закрыть страницу.': 'BullConvert cannot be used without consent. You may close the page.',
   '🔒 Файлы конвертируются на вашем устройстве и никуда не загружаются. ': '🔒 Files are converted on your device and never uploaded. ',
   'Заполнить бланк': 'Fill a form', 'Сравнить': 'Compare', 'Скан документов': 'Scan documents', '✍ Нарисовать подпись': '✍ Draw signature',
@@ -131,7 +135,7 @@ const I18N_RULES = [
   [/^⚠ не нарисовано (.*)$/, (m, x) => '⚠ not drawn: ' + x.replace('диаграмм', 'charts').replace('картинок', 'images')], [/^(\d+) стр\. в ZIP$/, '$1 pages in ZIP'],
 ];
 
-const I18N_SKIP = '.name, .m-name, .t-name, .h-info b, #editTitle, #imgTitle, #mediaTitle, #editArea, script, style, code, .pv-text-in';
+const I18N_SKIP = '.name, .m-name, .t-name, .h-info b, #editTitle, #imgTitle, #mediaTitle, #editArea, .notranslate, script, style, code, .pv-text-in';
 
 let LANG = (() => {
   try { const s = localStorage.getItem('bcLang'); if (s) return s; } catch { /* нет доступа */ }

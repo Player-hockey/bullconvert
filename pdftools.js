@@ -106,7 +106,12 @@ function openTools(tab = 'merge', file = null) {
 
 function switchTab(tab) {
   T.tab = tab;
-  document.querySelectorAll('#toolsDlg .tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+  // вкладки собраны по программам; общая вкладка («Найти и заменить») остаётся в открытой группе
+  const own = document.querySelector(`#toolsDlg .tab[data-tab="${tab}"]`).dataset.g.split(' ');
+  if (!own.includes(T.group)) T.group = own[0];
+  document.querySelectorAll('#toolsDlg .tool-group').forEach((b) => b.classList.toggle('active', b.dataset.g === T.group));
+  document.querySelectorAll('#toolsDlg .tab').forEach((b) => { b.hidden = !b.dataset.g.split(' ').includes(T.group); b.classList.toggle('active', b.dataset.tab === tab); });
+  if (OFFICE_TABS[tab]) { OFFICE_TABS[tab].render(); return; }
   ({
     merge: renderMerge, pages: renderPages, edit: () => renderViewerTab('edit'), redact: () => renderViewerTab('redact'),
     compress: renderCompress, stamp: renderStamp, protect: renderProtect, collage: renderCollage,
@@ -133,6 +138,7 @@ function bindDrop(el, onFiles) {
 }
 
 async function loadToolFile(tab, file) {
+  if (OFFICE_TABS[tab]) { await OFFICE_TABS[tab].load(file); return; }
   try {
     if (tab === 'merge') { T.merge.push(file); renderMerge(); return; }
     if (tab === 'collage') { T.collage.push(file); renderCollage(); return; }
@@ -1124,6 +1130,11 @@ $('mergeAll').onclick = () => {
   openTools('merge');
 };
 document.querySelectorAll('#toolsDlg .tab').forEach((b) => b.onclick = () => switchTab(b.dataset.tab));
+document.querySelectorAll('#toolsDlg .tool-group').forEach((b) => b.onclick = () => {
+  T.group = b.dataset.g;
+  const own = document.querySelector(`#toolsDlg .tab[data-tab="${T.tab}"]`).dataset.g.split(' ');
+  switchTab(own.includes(T.group) && own.length === 1 ? T.tab : [...document.querySelectorAll('#toolsDlg .tab')].find((t) => t.dataset.g.split(' ').includes(T.group)).dataset.tab);
+});
 window.addEventListener('resize', () => {
   if (!$('toolsDlg').open) return;
   if ((T.tab === 'edit' || T.tab === 'redact') && T[T.tab]) drawViewerPage(T.tab, T[T.tab]);
