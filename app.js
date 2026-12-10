@@ -479,7 +479,17 @@ async function convertImage(file, ext, target, opts, onProgress = () => {}, onSt
     if (target === 'bmp') return encodeBMP(ctx, w, h);
     if (target === 'pdf') {
       const pdf = await createImagePdf();
-      pdf.add(canvas, opts.quality);
+      // фото → лист A4 (как у других конвертеров): снимок с телефона не превращается в страницу размером в метр
+      const page = a4Fit(w, h);
+      // JPG без поворота по EXIF вставляется как есть: без потери качества, быстрее и файл не раздувается
+      if ((ext === 'jpg' || ext === 'jpeg') && !opts.maxWidth) {
+        const u8 = new Uint8Array(await file.arrayBuffer()), info = jpegInfo(u8);
+        if (info && info.orient <= 1 && (info.comps === 3 || info.comps === 1) && info.w === w && info.h === h) {
+          pdf.addJpeg(u8, w, h, page);
+          return pdf.blob();
+        }
+      }
+      pdf.add(canvas, Math.min(opts.quality || 0.92, 0.92), null, page);
       return pdf.blob();
     }
     // фото без фона: нейросеть прямо в браузере (модель скачивается один раз)
@@ -614,19 +624,66 @@ async function encodeGIF(frames, w, h, delayCs = 0) {
   return new Blob([buf.slice(0, gw.end())], { type: MIME.gif });
 }
 
-/** PDF из картинок: каждая картинка — отдельная страница своего размера. */
+/**
+ * Размещение картинки на листе A4 (ориентация — по картинке). Скан листа (пропорции почти как у A4)
+ * занимает весь лист, остальное — по центру с небольшими полями. → { pw, ph, x, y, w, h } в пунктах.
+ */
+function a4Fit(w, h) {
+  const land = w > h, pw = land ? 842 : 595, ph = land ? 595 : 842;
+  const scan = Math.abs(w / h - pw / ph) < 0.06;
+  const m = scan ? 0 : 28;
+  const k = Math.min((pw - 2 * m) / w, (ph - 2 * m) / h);
+  // маленькая картинка не растягивается больше чем в 2 раза (иначе станет мутной)
+  const kk = scan ? k : Math.min(k, 0.75 * 2);
+  const iw = w * kk, ih = h * kk;
+  return { pw, ph, x: (pw - iw) / 2, y: (ph - ih) / 2, w: iw, h: ih };
+}
+
+/** Размеры, число цветовых каналов и поворот (EXIF Orientation) JPEG; null — не JPEG */
+function jpegInfo(u8) {
+  if (u8[0] !== 0xff || u8[1] !== 0xd8) return null;
+  let i = 2, orient = 1, out = null;
+  while (i + 4 < u8.length) {
+    if (u8[i] !== 0xff) { i++; continue; }
+    const m = u8[i + 1], len = (u8[i + 2] << 8) | u8[i + 3];
+    if (m === 0xd8 || m === 0x01 || (m >= 0xd0 && m <= 0xd7)) { i += 2; continue; }
+    if (m === 0xe1 && String.fromCharCode(...u8.subarray(i + 4, i + 8)) === 'Exif') {
+      const t = i + 10, le = u8[t] === 0x49;
+      const g16 = (o) => (le ? u8[t + o] | (u8[t + o + 1] << 8) : (u8[t + o] << 8) | u8[t + o + 1]);
+      const g32 = (o) => (le ? (g16(o) | (g16(o + 2) << 16)) : ((g16(o) << 16) | g16(o + 2))) >>> 0;
+      try { const ifd = g32(4), n = g16(ifd); for (let k = 0; k < n; k++) { const e = ifd + 2 + k * 12; if (g16(e) === 0x0112) orient = g16(e + 8); } } catch { /* EXIF повреждён */ }
+    }
+    if ((m >= 0xc0 && m <= 0xcf) && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) {
+      out = { h: (u8[i + 5] << 8) | u8[i + 6], w: (u8[i + 7] << 8) | u8[i + 8], comps: u8[i + 9], progressive: m === 0xc2 };
+      break;
+    }
+    i += 2 + len;
+  }
+  return out && { ...out, orient };
+}
+
+/** PDF из картинок: каждая картинка — отдельная страница своего размера (или лист A4 — place из a4Fit). */
 async function createImagePdf() {
   await loadLib('jspdf');
   const { jsPDF } = window.jspdf;
   let pdf = null;
+  const newPage = (w, h) => {
+    const orientation = w > h ? 'l' : 'p';
+    if (!pdf) pdf = new jsPDF({ orientation, unit: 'pt', format: [w, h], compress: true });
+    else pdf.addPage([w, h], orientation);
+  };
   return {
-    add(canvas, quality = 0.9, pageWidthPt = null) {
+    add(canvas, quality = 0.9, pageWidthPt = null, place = null) {
+      if (place) { newPage(place.pw, place.ph); pdf.addImage(canvas.toDataURL('image/jpeg', quality), 'JPEG', place.x, place.y, place.w, place.h, undefined, 'FAST'); return; }
       const k = pageWidthPt ? pageWidthPt / canvas.width : 0.75; // по умолчанию px → pt (96 dpi)
       const w = canvas.width * k, h = canvas.height * k;
-      const orientation = w > h ? 'l' : 'p';
-      if (!pdf) pdf = new jsPDF({ orientation, unit: 'pt', format: [w, h], compress: true });
-      else pdf.addPage([w, h], orientation);
+      newPage(w, h);
       pdf.addImage(canvas.toDataURL('image/jpeg', quality), 'JPEG', 0, 0, w, h, undefined, 'FAST');
+    },
+    /** готовый JPEG — без перекодирования */
+    addJpeg(u8, w, h, place) {
+      newPage(place.pw, place.ph);
+      pdf.addImage(u8, 'JPEG', place.x, place.y, place.w, place.h, undefined, 'NONE');
     },
     blob() {
       if (!pdf) throw new Error('Нет страниц для PDF.');

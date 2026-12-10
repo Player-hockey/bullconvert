@@ -256,9 +256,16 @@ async function docxToPdf(file, onStatus) {
 
   /* ---------- страница ---------- */
   const sect = K(body, 'sectPr');
-  const pgSz = K(sect, 'pgSz'), pgMar = K(sect, 'pgMar');
+  // разделы документа по порядку: у каждого своя ориентация листа (книжные страницы и альбомная таблица в конце)
+  const sections = [...body.children].filter((el) => el.localName === 'p').map((el) => K(K(el, 'pPr'), 'sectPr')).filter(Boolean);
+  sections.push(sect);
+  const isLand = (sp) => { const z = K(sp, 'pgSz'); return A(z, 'orient') === 'landscape' || AN(z, 'w', 11906) > AN(z, 'h', 16838); };
+  const sect0 = sections[0] || sect;
+  // лист и поля — по первому разделу (с него документ начинается)
+  const pgSz = K(sect0, 'pgSz'), pgMar = K(sect0, 'pgMar') || K(sect, 'pgMar');
   let pageW = tw(AN(pgSz, 'w', 11906)), pageH = tw(AN(pgSz, 'h', 16838));
   if (A(pgSz, 'orient') === 'landscape' && pageW < pageH) [pageW, pageH] = [pageH, pageW];
+  let sectIdx = 0;
   const mar = { l: tw(AN(pgMar, 'left', 1701)), r: tw(AN(pgMar, 'right', 850)), t: tw(Math.abs(AN(pgMar, 'top', 1134))), b: tw(Math.abs(AN(pgMar, 'bottom', 1134))), h: tw(AN(pgMar, 'header', 708)), f: tw(AN(pgMar, 'footer', 708)) };
   const contentW = pageW - mar.l - mar.r;
   const contentH = pageH - mar.t - mar.b;
@@ -804,7 +811,12 @@ async function docxToPdf(file, onStatus) {
           out.push(...await paragraphNode(el, ctx, cell));
           // раздел, начинающийся с новой страницы
           const sp = K(K(el, 'pPr'), 'sectPr');
-          if (sp && !cell && A(K(sp, 'type'), 'val') !== 'continuous') out.push({ text: '', pageBreak: 'after' });
+          if (sp && !cell) {
+            const next = sections[++sectIdx];
+            // следующий раздел с другой ориентацией — новая страница повёрнута, даже при «на текущей странице»
+            const turn = next && isLand(next) !== isLand(sp);
+            if (A(K(sp, 'type'), 'val') !== 'continuous' || turn) out.push(turn ? { text: '', pageBreak: 'before', pageOrientation: isLand(next) ? 'landscape' : 'portrait' } : { text: '', pageBreak: 'after' });
+          }
           break;
         }
         case 'tbl': out.push(await tableNode(el, ctx, cell ? cell.width : contentW)); break;
