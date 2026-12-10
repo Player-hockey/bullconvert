@@ -183,6 +183,8 @@ async function docxToPdf(file, onStatus) {
     const dd = K(root, 'docDefaults');
     defR = parseRPr(K(K(dd, 'rPrDefault'), 'rPr'));
     defP = parsePPr(K(K(dd, 'pPrDefault'), 'pPr'));
+    // в файле вообще нет настроек абзаца по умолчанию — Word берёт свои: 8 пт после абзаца, интервал 1,08
+    if (root && !K(dd, 'pPrDefault')) defP = { after: 160, line: 259, lineRule: 'auto', ...defP };
     for (const s of KS(root, 'style')) {
       const id = A(s, 'styleId');
       const type = A(s, 'type');
@@ -532,6 +534,13 @@ async function docxToPdf(file, onStatus) {
   /* ======================= абзацы и таблицы ======================= */
 
   const paragraphNode = async (p, ctx, cell = null) => {
+    const n0 = usedNotes.length;
+    const nodes = await paragraphNodeRaw(p, ctx, cell);
+    // абзац со ссылками на сноски: метка, чтобы узнать, на какой странице он оказался
+    if (usedNotes.length > n0) { const t = [...nodes].reverse().find((n) => !n.id && !n.pageBreak); if (t) t.id = `bcfn-${n0}-${usedNotes.length}`; }
+    return nodes;
+  };
+  const paragraphNodeRaw = async (p, ctx, cell = null) => {
     const own = parsePPr(K(p, 'pPr'));
     const sid = own.pStyle || ctx.pStyleId || defaultParaStyle;
     let pp = { ...defP, ...(cell?.tblP || {}), ...styleP(sid), ...own };
@@ -835,14 +844,14 @@ async function docxToPdf(file, onStatus) {
   // лишний разрыв в самом конце дал бы пустую страницу
   while (content.length && content[content.length - 1].pageBreak === 'after' && !content[content.length - 1].text) content.pop();
 
-  // сноски — в конце документа
+  // сноски: внизу той страницы, где на них ссылаются (как в Word); тексты готовим заранее
+  const noteBlocks = [];
   if (usedNotes.length) {
     const fnRels = await relsOf('word/footnotes.xml');
-    content.push({ canvas: [{ type: 'line', x1: 0, y1: 0, x2: 150, y2: 0, lineWidth: 0.5 }], margin: [0, 12, 0, 6] });
     for (let k = 0; k < usedNotes.length; k++) {
       const blocks = await blocksOf(usedNotes[k], { rels: fnRels, prevStyle: null });
       if (blocks[0] && blocks[0].text) blocks[0].text = [{ text: `${k + 1} `, sup: true, fontSize: 8 }, ...(Array.isArray(blocks[0].text) ? blocks[0].text : [blocks[0].text])];
-      content.push(...blocks);
+      noteBlocks.push(blocks);
     }
   }
 
@@ -889,8 +898,92 @@ async function docxToPdf(file, onStatus) {
 
   // метки плавающих объектов: где на какой странице оказались
   const pos = {};
-  if (floats.length) dd.pageBreakBefore = (node) => { if (node.id && node.startPosition && /^bcfloat/.test(node.id)) pos[node.id] = node.startPosition; return false; };
-  let bytes = await make(dd);
+  let fnPos = {};
+  if (floats.length || noteBlocks.length) dd.pageBreakBefore = (node) => {
+    if (node.id && node.startPosition) { if (/^bcfloat/.test(node.id)) pos[node.id] = node.startPosition; else if (/^bcfn-/.test(node.id)) fnPos[node.id] = node.startPosition.pageNumber; }
+    return false;
+  };
+  let bytes;
+  if (noteBlocks.length) bytes = await layoutWithFootnotes();
+  else bytes = await make(dd);
+
+  /**
+   * Сноски внизу страниц: место под них вычитается из страницы (window.bcPageReserve — доработка pdfmake),
+   * сами тексты рисуются фоном страницы. Ссылки могут переехать на другую страницу — повторяем, пока не сойдётся.
+   */
+  function unmark(n) {
+    if (!n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { for (const x of n) unmark(x); return; }
+    delete n.pageBreakCalculated;
+    for (const k in n) { const v = n[k]; if (v && typeof v === 'object' && k !== 'nodeInfo' && k !== 'positions' && k !== '_inlines') unmark(v); }
+  }
+  async function layoutWithFootnotes() {
+    // каждый раз новый объект: pdfmake дописывает в узлы координаты и сдвигает линии
+    const sepNode = () => ({ canvas: [{ type: 'line', x1: 0, y1: 0, x2: Math.min(144, contentW / 3), y2: 0, lineWidth: 0.5 }], margin: [0, 6, 0, 4] });
+    const SEP_H = 10.5;
+    // высота каждой сноски: одна вёрстка всех сносок подряд с метками между ними
+    const heights = [];
+    {
+      const marks = {};
+      const mc = [];
+      noteBlocks.forEach((b, k) => { mc.push({ text: ' ', fontSize: 1, lineHeight: 1, id: `bcm-${k}` }, ...JSON.parse(JSON.stringify(b))); });
+      mc.push({ text: ' ', fontSize: 1, lineHeight: 1, id: `bcm-${noteBlocks.length}` });
+      await new Promise((resolve) => {
+        try {
+          pdfMake.createPdf({ pageSize: { width: pageW, height: 14400 }, pageMargins: [mar.l, 0, mar.r, 0], content: mc, defaultStyle: dd.defaultStyle,
+            pageBreakBefore: (n) => { if (n.id && n.startPosition && /^bcm-/.test(n.id)) marks[n.id] = n.startPosition; return false; } }).getBuffer(() => resolve());
+        } catch { resolve(); }
+      });
+      for (let k = 0; k < noteBlocks.length; k++) {
+        const a = marks[`bcm-${k}`], b = marks[`bcm-${k + 1}`];
+        heights.push(a && b && a.pageNumber === b.pageNumber ? Math.max(8, b.top - a.top - 1.2) : 14);
+      }
+    }
+    const pageNotes = () => {
+      const m = {};
+      for (const [id, page] of Object.entries(fnPos)) { const [, a, b] = id.match(/^bcfn-(\d+)-(\d+)$/); for (let k = +a; k < +b; k++) (m[page] = m[page] || []).push(k); }
+      for (const pg in m) m[pg].sort((x, y) => x - y);
+      return m;
+    };
+    let reserve = {}, notesAt = {}, out = null, prevKey = '';
+    try {
+      for (let pass = 0; pass < 5; pass++) {
+        window.bcPageReserve = (idx) => reserve[idx + 1] || 0;
+        fnPos = {};
+        // pdfmake помечает проверенные узлы и при повторной вёрстке их пропускает — снимаем пометки
+        unmark(dd.content);
+        out = await make(dd);
+        notesAt = pageNotes();
+        const next = {};
+        for (const [pg, ks] of Object.entries(notesAt)) next[pg] = Math.min(contentH * 0.7, SEP_H + ks.reduce((s2, k) => s2 + heights[k], 0) + 2);
+        const key = JSON.stringify(notesAt);
+        if (key === prevKey) { prevKey = 'ok'; break; }
+        // не сходится (ссылка прыгает между страницами) — место с запасом под оба варианта
+        if (pass >= 3) for (const pg in reserve) next[pg] = Math.max(next[pg] || 0, reserve[pg]);
+        prevKey = key; reserve = next;
+        // фон страницы: сноски прижаты к нижнему полю
+        dd.background = (page, size) => {
+          const ks = notesAt[page];
+          if (!ks || !reserve[page]) return null;
+          return { stack: [sepNode(), ...ks.flatMap((k) => JSON.parse(JSON.stringify(noteBlocks[k])))], margin: [mar.l, size.height - mar.b - reserve[page], mar.r, 0] };
+        };
+      }
+      // не сошлось за 5 проходов — последняя вёрстка с последним расчётом места
+      if (prevKey !== 'ok') { unmark(dd.content); out = await make(dd); }
+    } finally {
+      delete window.bcPageReserve;
+    }
+    docxToPdf.lastNotes = { notesAt, reserve, heights }; // для диагностики
+    // все сноски нашли свою страницу? иначе — оставшиеся в конце документа, как раньше
+    const placed = new Set(Object.values(notesAt).flat());
+    const lost = noteBlocks.map((b, k) => k).filter((k) => !placed.has(k));
+    if (lost.length) {
+      content.push(sepNode(), ...lost.flatMap((k) => noteBlocks[k]));
+      window.bcPageReserve = (idx) => reserve[idx + 1] || 0;
+      try { unmark(dd.content); out = await make(dd); } finally { delete window.bcPageReserve; }
+    }
+    return out;
+  }
 
   const placed = floats.filter((f) => pos[f.id]);  if (placed.length) {
     try {

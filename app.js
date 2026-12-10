@@ -18,7 +18,7 @@ const CDN = {
   pdfjs:       'vendor/npm/pdfjs-dist@3.11.174/build/pdf.min.js',
   pdfjsWorker: 'vendor/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js',
   html2pdf:    'vendor/npm/html2pdf.js@0.10.1/dist/html2pdf.bundle.min.js',
-  pdfmake:     'vendor/npm/pdfmake@0.2.10/build/pdfmake.min.js',
+  pdfmake:     'vendor/npm/pdfmake@0.2.10/build/pdfmake.bc2.min.js',
   pdfmakeFonts:'vendor/npm/pdfmake@0.2.10/build/vfs_fonts.js',
   htmlToPdfmake:'vendor/npm/html-to-pdfmake@2.5.13/browser.js',
   jspdf:       'vendor/npm/jspdf@2.5.1/dist/jspdf.umd.min.js',
