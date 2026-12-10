@@ -1450,18 +1450,45 @@ function gridTables(hs, vs, items) {
         : /[a-zа-яё]$/i.test(text) && /^[a-zа-яё]/.test(t) ? text + '⁤' + t : text + ' ' + t;
       const bold = b.items.length && b.items.every((it) => it.bold);
       const cs = b.c1 - b.c0 + 1, rs = b.r1 - b.r0 + 1;
+      // html для документа: абзацы ячейки (пункты, жирные подзаголовки, короткие строки с точкой) и оформление кусков
+      const cx0 = xs[b.c0], cx1 = xs[b.c1 + 1];
+      const listRe = /^([•●▪■◦○∙·–—*]|\d{1,3}(\.\d{1,3})*[.)]|[a-zа-яё]\))\s/i;
+      const cellLines = lns.map((l) => { const its = l.items.sort((p, q) => p.x - q.x), last = its[its.length - 1]; return { l, its, text: lineText(l), x0: its[0].x, x1: last.x + last.w, size: Math.max(...its.map((i) => i.size)), bold: its.every((i) => i.bold || !i.str.trim()) }; }).filter((x) => x.text);
+      let html = '';
+      cellLines.forEach((ln, i) => {
+        let part = '', end = null, cur = null;
+        const flush = () => { if (!cur) return; let t = escapeHtml(cur.t); const css = [cur.fam && `font-family:'${cur.fam}'`, cur.sz && `font-size:${cur.sz}pt`, cur.bg && `background-color:${cur.bg}`].filter(Boolean).join(';'); if (css) t = `<span style="${css}">${t}</span>`; if (cur.i) t = `<i>${t}</i>`; if (cur.b && !bold) t = `<b>${t}</b>`; part += t; cur = null; };
+        for (const it of ln.its) {
+          let st = fixOcrSpacing(it.str);
+          if (end != null && it.x - end > it.size * 0.2 && !/^\s/.test(st)) st = ' ' + st;
+          end = it.x + it.w;
+          const sz = Math.round(it.size * 2) / 2;
+          if (cur && cur.b === !!it.bold && cur.i === !!it.it && cur.fam === it.fam && cur.sz === sz && cur.bg === it.bg) cur.t += st; else { flush(); cur = { t: st, b: !!it.bold, i: !!it.it, fam: it.fam, sz, bg: it.bg }; }
+        }
+        flush();
+        part = part.replace(/\s+/g, ' ').trim();
+        if (!i) { html = part; return; }
+        const prev = cellLines[i - 1], prevText = prev.text;
+        const newPara = listRe.test(ln.text) || prev.bold !== ln.bold || (/[.!?:]$/.test(prevText) && prev.x1 < cx1 - prev.size * 3);
+        if (newPara) html += '<br>' + part;
+        else if (/[a-zа-яё]-$/i.test(prevText) && /^[a-zа-яё]/.test(ln.text)) html = html.replace(/-((?:<\/[^>]+>)*)$/, '$1') + part;
+        else html += (/[a-zа-яё]$/i.test(prevText) && /^[a-zа-яё]/.test(ln.text) ? '⁤' : ' ') + part;
+      });
+      // выравнивание ячейки: все строки по центру ячейки
+      const pad = (x) => x.x0 - cx0, padR = (x) => cx1 - x.x1;
+      const cAlign = cellLines.length && cellLines.every((x) => pad(x) > x.size * 1.2 && Math.abs(pad(x) - padR(x)) < x.size * 1.5) ? 'center' : '';
       // text — для таблиц Excel (стык строк — пробел), html — с пометкой стыка для документа
-      rows[b.r0][b.c0] = { text: text.replace(/⁤/g, ' '), html: bold ? `<b>${escapeHtml(text)}</b>` : escapeHtml(text), colspan: cs, rowspan: rs };
+      rows[b.r0][b.c0] = { text: text.replace(/⁤/g, ' '), html: bold ? `<b>${html}</b>` : html, colspan: cs, rowspan: rs, w: cx1 - cx0, align: cAlign };
       for (let r = b.r0; r <= b.r1; r++) for (let c = b.c0; c <= b.c1; c++) if (r !== b.r0 || c !== b.c0) rows[r][c] = undefined; // занято объединением
     }
-    tables.push({ x0, y0, x1, y1, rows });
+    tables.push({ x0, y0, x1, y1, rows, xs });
   }
   return { tables, rest };
 }
 
 function pdfTableHtml(t) {
   return '<table>' + t.rows.map((r) => '<tr>' + r.map((c) => (c === undefined ? '' : c === null ? '<td></td>'
-    : `<td${c.colspan > 1 ? ` colspan="${c.colspan}"` : ''}${c.rowspan > 1 ? ` rowspan="${c.rowspan}"` : ''}>${c.html}</td>`)).join('') + '</tr>').join('') + '</table>';
+    : `<td${c.colspan > 1 ? ` colspan="${c.colspan}"` : ''}${c.rowspan > 1 ? ` rowspan="${c.rowspan}"` : ''} style="width:${Math.round(c.w || 0)}pt${c.align ? ';text-align:' + c.align : ''}">${c.html}</td>`)).join('') + '</tr>').join('') + '</table>';
 }
 
 async function pdfPageToHtml(page, content, state = {}) {
@@ -1477,18 +1504,29 @@ async function pdfPageToHtml(page, content, state = {}) {
   }
   if (!canvas) { try { ops = await page.getOperatorList({ intent: 'print' }); } catch { /* без картинок */ } }
   const fontInfo = {};
-  const isBold = (fn) => {
+  // шрифт куска: жирный, курсив, гарнитура (по имени шрифта в PDF: «ABCDEF+TimesNewRomanPS-BoldMT»)
+  const fontOf = (fn) => {
     if (fn in fontInfo) return fontInfo[fn];
-    let b = false;
-    try { const f = page.commonObjs.get(fn); b = /bold|black|heavy|semibold|demi/i.test((f && (f.name || f.loadedName)) || '') || !!(f && f.bold); } catch { /* шрифт не загружен */ }
-    return (fontInfo[fn] = b);
+    let o = { b: false, i: false, fam: pdfFontFamily('', content.styles && content.styles[fn]) };
+    try {
+      const f = page.commonObjs.get(fn), name = (f && (f.name || f.loadedName)) || '';
+      o = { b: /bold|black|heavy|semibold|demi/i.test(name) || !!(f && f.bold), i: /italic|oblique|[-,]it\b|kursiv/i.test(name) || !!(f && f.italic), fam: pdfFontFamily(name, content.styles && content.styles[fn]) };
+    } catch { /* шрифт не загружен */ }
+    return (fontInfo[fn] = o);
   };
+  const fills = pdfFills(ops, H, vp.width);
 
   // элементы текста → строки
   const els = content.items.filter((it) => it.str && it.str.trim() !== '' || (it.str === ' ')).map((it) => {
     const [a, b, c, d, e, f] = it.transform;
     const size = Math.hypot(c, d) || Math.hypot(a, b) || 10;
-    return { str: it.str, x: e, y: H - f, w: it.width, size, bold: isBold(it.fontName), vertical: Math.abs(b) > Math.abs(a) };
+    const fo = fontOf(it.fontName);
+    const el = { str: it.str, x: e, y: H - f, w: it.width, size, bold: fo.b, it: fo.i, fam: fo.fam, vertical: Math.abs(b) > Math.abs(a) };
+    // цветная заливка под текстом — выделение маркером
+    const cx = e + it.width / 2, cy = H - f - size * 0.3;
+    const bg = fills.find((q) => cx > q.x0 && cx < q.x1 && cy > q.y0 && cy < q.y1 && q.y1 - q.y0 < size * 2.6);
+    if (bg) el.bg = bg.color;
+    return el;
   }).filter((e) => !e.vertical);
   // таблицы с рамками забирают свой текст; остальное — обычные абзацы
   let tables = [];
@@ -1579,8 +1617,11 @@ async function pdfPageToHtml(page, content, state = {}) {
       // буквы вразрядку исправляем внутри куска: границы кусков — это границы слов («Б И Б Л И О…» | «С П И С О К»)
       let s = fixOcrSpacing(it.str);
       if (prevEnd != null && it.x - prevEnd > it.size * 0.2 && !/\s$/.test(l.runs.map((r) => r.t).join('')) && !/^\s/.test(s)) s = ' ' + s;
-      const r = l.runs[l.runs.length - 1];
-      if (r && r.b === it.bold && r.va === va) r.t += s; else l.runs.push({ t: s, b: it.bold, va });
+      const r = l.runs[l.runs.length - 1], sz = Math.round(it.size * 2) / 2;
+      // пробел между кусками берёт оформление предыдущего куска, а не следующего
+      if (r && s[0] === ' ' && (r.b !== it.bold || r.i !== it.it || r.bg !== it.bg)) { r.t += ' '; s = s.slice(1); }
+      if (r && r.b === it.bold && r.va === va && r.i === it.it && r.fam === it.fam && (r.sz === sz || va) && r.bg === it.bg) r.t += s;
+      else l.runs.push({ t: s, b: it.bold, i: it.it, fam: it.fam, sz, bg: it.bg, va });
       prevEnd = it.x + it.w;
     }
     // «математические» буквы (𝜆, 𝑥) есть не во всех шрифтах Word — заменяем обычными
@@ -1588,6 +1629,17 @@ async function pdfPageToHtml(page, content, state = {}) {
     l.text = l.runs.map((r) => r.t).join('').replace(/\s+/g, ' ').trim();
     l.bold = l.runs.every((r) => r.b || !r.t.trim());
   }
+  // самые частые гарнитура и размер страницы: их не повторяем у каждого куска (в DOCX станут основным стилем)
+  const famCount = {};
+  for (const l of lines) for (const r of l.runs) if (!r.va) famCount[r.fam + '|' + r.sz] = (famCount[r.fam + '|' + r.sz] || 0) + r.t.length;
+  const runHtml = (r, boldAll) => {
+    let t = escapeHtml(r.t);
+    if (r.va) t = `<${r.va}>${t.trim()}</${r.va}>`;
+    const css = [r.fam && `font-family:'${r.fam}'`, !r.va && r.sz && `font-size:${r.sz}pt`, r.bg && `background-color:${r.bg}`].filter(Boolean).join(';');
+    if (css) t = `<span style="${css}">${t}</span>`;
+    if (r.i) t = `<i>${t}</i>`;
+    return r.b && !boldAll ? `<b>${t}</b>` : t;
+  };
   // номера страниц в колонтитулах в текст не берём
   const textLines = lines.filter((l) => l.text && !(/^[-–—\s]*\d{1,4}[-–—\s]*$/.test(l.text) && (l.y > H * 0.9 || l.y < H * 0.08))).sort((p, q) => p.y - q.y);
 
@@ -1600,8 +1652,10 @@ async function pdfPageToHtml(page, content, state = {}) {
     if (g > 0 && Math.abs(textLines[i].size - bodySize) < 1 && Math.abs(textLines[i - 1].size - bodySize) < 1) gaps.push(g);
   }
   const lineGap = median(gaps) || bodySize * 1.3;
-  const left = median(textLines.map((l) => Math.round(l.x0))) || 0;
-  const right = Math.max(...textLines.map((l) => l.x1), 0);
+  // поля текста: по строкам и таблицам (на странице может быть почти одна таблица)
+  let left = median(textLines.map((l) => Math.round(l.x0))) || 0;
+  let right = Math.max(...textLines.map((l) => l.x1), 0);
+  if (tables.length) { left = Math.min(left || 1e9, ...tables.map((t) => t.x0)); right = Math.max(right, ...tables.map((t) => t.x1)); }
   // текст по ширине: правый край полных строк. FineReader теряет знак переноса — такая строка
   // короче полной ровно на ширину дефиса (≈ 0,2–0,7 кегля), по этому и узнаём перенос
   // (верхняя четверть, а не медиана: строк с потерянным дефисом бывает почти половина)
@@ -1652,11 +1706,8 @@ async function pdfPageToHtml(page, content, state = {}) {
     let html = '';
     for (let i = 0; i < p.lines.length; i++) {
       const l = p.lines[i];
-      let part = l.runs.map((r) => {
-        let t = escapeHtml(r.t);
-        if (r.va) t = `<${r.va}>${t.trim()}</${r.va}>`;
-        return r.b && !p.lines.every((x) => x.bold) ? `<b>${t}</b>` : t;
-      }).join('').replace(/\s+/g, ' ').trim();
+      const boldAll = p.lines.every((x) => x.bold);
+      let part = l.runs.map((r) => runHtml(r, boldAll)).join('').replace(/\s+/g, ' ').replace(/^((?:<[^>]+>)*) /, '$1').replace(/ ((?:<\/[^>]+>)*)$/, '$1');
       if (i > 0) {
         // перенос слова: «конвер-» + «тация» → «конвертация»
         if (/[a-zа-яё]-$/i.test(html.replace(/<[^>]+>/g, '')) && /^[a-zа-яё]/.test(l.text)) html = html.replace(/-(<\/b>)?$/, '$1');
@@ -1668,6 +1719,9 @@ async function pdfPageToHtml(page, content, state = {}) {
     const allBold = p.lines.every((x) => x.bold);
     const x0 = Math.min(...p.lines.map((l) => l.x0)), x1 = Math.max(...p.lines.map((l) => l.x1));
     const centered = x0 > left + p.size * 3 && Math.abs((x0 + x1) / 2 - (left + right) / 2) < p.size * 1.5;
+    const rightAl = !centered && x0 > left + p.size * 3 && Math.abs(x1 - right) < p.size;
+    // по ширине: все строки, кроме последней, доходят до правого края
+    const just = !centered && p.lines.length >= 2 && p.lines.slice(0, -1).every((l) => right - l.x1 < l.size * 0.8);
     const ratio = p.size / bodySize;
     const text = p.lines.map((l) => l.text).join(' ');
     let tag = 'p';
@@ -1676,7 +1730,7 @@ async function pdfPageToHtml(page, content, state = {}) {
     else if ((ratio >= 1.12 || allBold) && text.length < 150 && p.lines.length <= 3) tag = 'h3';
     if (tag === 'h3' && allBold && ratio < 1.12 && !/^[\dIVX]+[.)]?\s|^[А-ЯA-Z]/.test(text)) tag = 'p';
     const body = tag === 'p' && allBold ? `<b>${html}</b>` : html;
-    const style = centered ? ' style="text-align:center"' : '';
+    const style = centered ? ' style="text-align:center"' : rightAl ? ' style="text-align:right"' : just ? ' style="text-align:justify"' : '';
     if (listRe.test(text) && tag === 'p') blocks.push({ y: p.lines[0].y - p.size, html: `<p class="li"${style}>${body}</p>` });
     else blocks.push({ y: p.lines[0].y - p.size, html: `<${tag}${style}>${body}</${tag}>` });
   }
@@ -1701,7 +1755,82 @@ async function pdfPageToHtml(page, content, state = {}) {
   if (canvas) canvas.width = canvas.height = 0;
   try { page.cleanup(); } catch { /* освобождаем память страницы */ }
   blocks.sort((p, q) => p.y - q.y);
+  // размер листа, поля, интервалы — для DOCX (страница как в PDF)
+  if (textLines.length >= 3) {
+    // межстрочный интервал — только по строкам внутри абзацев (промежутки между абзацами не в счёт)
+    const inGaps = [];
+    for (const q of paras) for (let i = 1; i < q.lines.length; i++) { const g = q.lines[i].y - q.lines[i - 1].y; if (g > 0 && Math.abs(q.lines[i].size - bodySize) < 1) inGaps.push(g); }
+    const lineIn = inGaps.length >= 2 ? median(inGaps) : bodySize * 1.15;
+    const paraGaps = [];
+    for (let i = 1; i < paras.length; i++) { const a = paras[i - 1].lines.at(-1), b = paras[i].lines[0]; const g = b.y - a.y - lineIn; if (g > 0 && g < lineIn * 3 && Math.abs(a.size - bodySize) < 1 && Math.abs(b.size - bodySize) < 1) paraGaps.push(g); }
+    const yTop = Math.min(textLines[0].y - textLines[0].size, ...tables.map((t) => t.y0)), yBot = Math.max(textLines.at(-1).y, ...tables.map((t) => t.y1));
+    const top = Math.max(18, yTop), bottom = Math.max(18, H - yBot);
+    const minX = Math.min(...textLines.map((l) => l.x0), ...tables.map((t) => t.x0)), maxX = Math.max(right, ...textLines.map((l) => l.x1));
+    // последнее число — насколько заполнен лист: короткая страница значит, что автор сам начал новую
+    const meta = [vp.width, H, Math.max(18, minX), Math.max(18, vp.width - maxX), top, Math.min(bottom, 57), median(paraGaps) || 0, lineIn / bodySize, yBot / H].map((v) => Math.round(v * 100) / 100);
+    blocks.unshift({ y: -1, html: `<meta data-bc-page="${meta.join(',')}">` });
+  }
   return blocks.map((b) => b.html).join('\n');
+}
+
+/** Имя шрифта PDF → гарнитура для Word */
+const PDF_FONTS = [[/times|tinos|liberation ?serif/i, 'Times New Roman'], [/arial|helvetica|arimo|liberation ?sans/i, 'Arial'], [/calibri|carlito/i, 'Calibri'], [/cambria|caladea/i, 'Cambria'],
+  [/courier|cousine|liberation ?mono/i, 'Courier New'], [/consolas/i, 'Consolas'], [/georgia/i, 'Georgia'], [/verdana/i, 'Verdana'], [/tahoma/i, 'Tahoma'], [/segoe ?ui/i, 'Segoe UI'],
+  [/garamond/i, 'Garamond'], [/bookman/i, 'Bookman Old Style'], [/century ?gothic/i, 'Century Gothic'], [/trebuchet/i, 'Trebuchet MS'], [/pt ?sans|ptsans/i, 'PT Sans'], [/pt ?serif|ptserif/i, 'PT Serif'],
+  [/roboto/i, 'Roboto'], [/open ?sans/i, 'Open Sans'], [/noto ?serif/i, 'Noto Serif'], [/noto ?sans/i, 'Noto Sans'], [/dejavu ?serif/i, 'DejaVu Serif'], [/dejavu ?sans/i, 'DejaVu Sans'],
+  [/symbol/i, 'Symbol'], [/wingdings/i, 'Wingdings'], [/gost|гост/i, 'GOST type A']];
+function pdfFontFamily(name, style) {
+  const n = String(name || '').replace(/^[A-Z]{6}\+/, '');
+  for (const [re, fam] of PDF_FONTS) if (re.test(n)) return fam;
+  // встроенный шрифт без понятного имени — по типу: с засечками / моноширинный / без засечек
+  const gen = style && style.fontFamily;
+  if (!n || /^g_d\d|^f\d+$|^T\d|^F\d+$/i.test(n)) return gen === 'serif' ? 'Times New Roman' : gen === 'monospace' ? 'Courier New' : 'Arial';
+  const clean = n.replace(/[-,_]?(bold|italic|oblique|regular|roman|light|medium|semibold|black|condensed|narrow|bd|it|ps|mt)+$/gi, '').replace(/(PS)?MT$/, '').replace(/([a-z])([A-Z])/g, '$1 $2').trim();
+  return clean.length >= 3 ? clean : 'Arial';
+}
+
+/** Цветные заливки страницы (маркер под текстом): [{x0,y0,x1,y1,color}], координаты сверху вниз */
+function pdfFills(ops, H, W) {
+  const out = [];
+  if (!ops || !window.pdfjsLib) return out;
+  const OPS = pdfjsLib.OPS;
+  const mul = (m, n) => [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3], m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]];
+  const hex = (a) => {
+    if (typeof a[0] === 'string') return a[0].toLowerCase();
+    const c = a.length === 1 && a[0] && a[0].length === 3 ? a[0] : a;
+    return '#' + [0, 1, 2].map((i) => Math.round(+c[i] || 0).toString(16).padStart(2, '0')).join('');
+  };
+  let ctm = [1, 0, 0, 1, 0, 0], fill = '#000000';
+  const stack = [];
+  for (let i = 0; i < ops.fnArray.length; i++) {
+    const fn = ops.fnArray[i], args = ops.argsArray[i];
+    if (fn === OPS.save) stack.push([ctm, fill]);
+    else if (fn === OPS.restore) [ctm, fill] = stack.pop() || [ctm, fill];
+    else if (fn === OPS.transform) ctm = mul(ctm, args);
+    else if (fn === OPS.paintFormXObjectBegin) { stack.push([ctm, fill]); if (args && args[0]) ctm = mul(ctm, args[0]); }
+    else if (fn === OPS.paintFormXObjectEnd) [ctm, fill] = stack.pop() || [ctm, fill];
+    else if (fn === OPS.setFillRGBColor) { try { fill = hex(args); } catch { /* другой вид цвета */ } }
+    else if (fn === OPS.constructPath) {
+      const next = ops.fnArray[i + 1];
+      if (next !== OPS.fill && next !== OPS.eoFill) continue;
+      const [sub, coords] = args;
+      const xs = [], ys = [];
+      let k = 0;
+      for (const op of sub) {
+        const n = op === OPS.rectangle ? 4 : op === OPS.curveTo ? 6 : op === OPS.curveTo2 || op === OPS.curveTo3 ? 4 : op === OPS.closePath ? 0 : 2;
+        if (op === OPS.rectangle) { const [x, y, w, h] = coords.slice(k, k + 4); for (const [u, v] of [[x, y], [x + w, y + h]]) { xs.push(ctm[0] * u + ctm[2] * v + ctm[4]); ys.push(H - (ctm[1] * u + ctm[3] * v + ctm[5])); } }
+        else if (n) { const u = coords[k + n - 2], v = coords[k + n - 1]; xs.push(ctm[0] * u + ctm[2] * v + ctm[4]); ys.push(H - (ctm[1] * u + ctm[3] * v + ctm[5])); }
+        k += n;
+      }
+      if (!xs.length) continue;
+      const r = { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys), color: fill };
+      const v = parseInt(fill.slice(1), 16), rr = v >> 16, gg = v >> 8 & 255, bb = v & 255;
+      // белый, чёрный и серый фон, а также крупные плашки — не маркер
+      if (Math.max(rr, gg, bb) - Math.min(rr, gg, bb) < 24 || r.x1 - r.x0 < 3 || r.y1 - r.y0 < 3 || (r.x1 - r.x0) * (r.y1 - r.y0) > W * H * 0.15) continue;
+      out.push(r);
+    }
+  }
+  return out;
 }
 
 function djvuPageText(page) {
@@ -1750,10 +1879,14 @@ const pagesOf = (file, ext, opt) => (ext === 'pdf' ? pdfPages(file, 1700, opt) :
  * иначе в Word каждая маленькая страница книги заканчивается пустым местом.
  */
 function joinPages(pages) {
-  const out = [];
+  const out = [], metas = [], fullAt = [];
   let merges = 0;
   const marked = pages.some((h) => /[⁣⁤]/.test(h));
-  for (const h of pages) {
+  for (let h of pages) {
+    // сведения о листе (размер, поля) — отдельно; в документ идут только с первой страницы
+    const mm = h.match(/^\s*<meta data-bc-page="([^"]*)">\s*/);
+    if (mm) { h = h.slice(mm[0].length); metas.push(mm[0]); }
+    const fill = mm ? +mm[1].split(',')[8] : 1;
     const prev = out[out.length - 1];
     const m = h.match(/^\s*<p>([\s\S]*?)<\/p>/);
     if (prev != null && m && /<\/p>\s*$/.test(prev)) {
@@ -1770,9 +1903,13 @@ function joinPages(pages) {
       }
     }
     out.push(h);
+    fullAt.push(fill);
   }
   const book = pages.length > 3 && merges >= (pages.length - 1) * 0.15;
-  return resolveLineBreaks(out.join(book ? '\n' : '\n<hr>\n'));
+  // разрыв страницы — только после листа, который кончается заметно раньше низа (так задумал автор);
+  // после полного листа текст просто продолжается, иначе в Word появятся полупустые страницы
+  const joined = out.map((h, i) => (i ? (book || (fullAt[i - 1] || 1) > 0.78 ? '\n' : '\n<hr>\n') : '') + h).join('');
+  return resolveLineBreaks((metas[0] || '') + joined);
 }
 
 /**
@@ -1794,7 +1931,7 @@ function resolveLineBreaks(html) {
     if (vocab.has(A + B)) return join;                      // слово целиком есть в тексте
     const va = vocab.has(A), vb = vocab.has(B);
     if (va && vb) return space;                             // два обычных слова
-    if (va && B.length <= 3) return join;                   // окончание: «сопровождает|ся»
+    if (va && B.length <= 3 && /[а-яё]/i.test(B) && A.length >= 3) return join;                   // окончание: «сопровождает|ся»
     // «назна|чают» — есть «назначение», «назначать»; целое первое слово («с | помощью») склеиваем, только если строка короче на дефис
     if ((!va || mark === '⁣') && prefixes.has(A + B.slice(0, A.length <= 3 ? 3 : 2))) return join;
     if (vb && A.length >= 4) return space;                  // вторая часть — известное слово: «пространственная | структура»
@@ -2856,11 +2993,35 @@ function runsOf(node, fmt = { b: false, i: false, u: false }) {
       if (tag === 'sup') f.va = 'superscript';
       if (tag === 'sub') f.va = 'subscript';
       if (tag === 'code' || tag === 'kbd') f.mono = true;
+      // оформление из стиля: гарнитура, размер, цвет, маркер (так переносится вид PDF и веб-страниц)
+      const cs = n.style;
+      if (cs && cs.length) {
+        const fam = (cs.fontFamily || '').split(',')[0].replace(/["']/g, '').trim();
+        if (fam) f.ff = { serif: 'Times New Roman', 'sans-serif': 'Arial', monospace: 'Courier New' }[fam] || fam;
+        const m = (cs.fontSize || '').match(/^([\d.]+)(pt|px)$/);
+        if (m) f.sz = Math.round((m[2] === 'px' ? m[1] * 0.75 : +m[1]) * 2) / 2;
+        const bg = cssHex(cs.backgroundColor), col = cssHex(cs.color);
+        if (bg && bg !== 'FFFFFF') f.bg = bg;
+        if (col && col !== '000000') f.col = col;
+        if (cs.fontStyle === 'italic') f.i = true;
+        if (/^(bold|[6-9]00)$/.test(cs.fontWeight)) f.b = true;
+        if (/underline/.test(cs.textDecoration)) f.u = true;
+      }
       runs.push(...runsOf(n, f));
       if (tag === 'li' || tag === 'p') runs.push({ br: true });
     }
   }
   return runs;
+}
+
+/** Цвет CSS → RRGGBB (прозрачный — пусто) */
+function cssHex(c) {
+  if (!c) return '';
+  let m = c.match(/^#([0-9a-f]{6})$/i);
+  if (m) return m[1].toUpperCase();
+  m = c.match(/^rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)$/);
+  if (!m || (m[4] !== undefined && +m[4] < 0.5)) return '';
+  return [m[1], m[2], m[3]].map((x) => (+x).toString(16).padStart(2, '0')).join('').toUpperCase();
 }
 
 function collectBlocks(root) {
@@ -2886,7 +3047,8 @@ function collectBlocks(root) {
         const lines = n.textContent.replace(/\n$/, '').split('\n');
         blocks.push({ mono: true, runs: lines.flatMap((l, i) => (i ? [{ br: true }, { text: l }] : [{ text: l }])) });
       } else if (tag === 'table') {
-        const rows = [...n.rows].map((tr) => [...tr.cells].map((td) => ({ runs: runsOf(td), th: td.tagName === 'TH', colspan: Math.max(1, +td.colSpan || 1), rowspan: Math.max(1, +td.rowSpan || 1), align: (td.style && td.style.textAlign) || td.getAttribute('align') || '' })));
+        const rows = [...n.rows].map((tr) => [...tr.cells].map((td) => ({ runs: runsOf(td), th: td.tagName === 'TH', colspan: Math.max(1, +td.colSpan || 1), rowspan: Math.max(1, +td.rowSpan || 1), align: (td.style && td.style.textAlign) || td.getAttribute('align') || '',
+          w: /pt$/.test(td.style.width) ? parseFloat(td.style.width) : 0 })));
         if (rows.length) blocks.push({ table: rows });
       } else if (tag === 'img') {
         if (n.dataset.bc) blocks.push({ runs: [{ img: n.dataset.bc }], align });
@@ -2938,9 +3100,14 @@ function docxRun(r, b, ctx) {
     const n = Object.keys(ctx.images).indexOf(r.img) + 1;
     return `<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="${n}" name="Рисунок ${n}"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="${n}" name="${im.id}.${im.ext}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rId_${im.id}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;
   }
-  const rpr = (b.mono || r.mono ? '<w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" w:cs="Consolas"/>' : '') +
-    (r.b ? '<w:b/>' : '') + (r.i ? '<w:i/>' : '') + (r.s ? '<w:strike/>' : '') + (r.u ? '<w:u w:val="single"/>' : '') +
-    (r.va ? `<w:vertAlign w:val="${r.va}"/>` : '');
+  const def = ctx.def || {};
+  const ff = b.mono || r.mono ? 'Consolas' : r.ff && r.ff !== def.ff ? r.ff : '';
+  const sz = r.sz && r.sz !== def.sz && !r.va ? Math.round(r.sz * 2) : 0;
+  // порядок свойств в Word строгий
+  const rpr = (ff ? `<w:rFonts w:ascii="${escapeXml(ff)}" w:hAnsi="${escapeXml(ff)}" w:cs="${escapeXml(ff)}" w:eastAsia="${escapeXml(ff)}"/>` : '') +
+    (r.b ? '<w:b/>' : '') + (r.i ? '<w:i/>' : '') + (r.s ? '<w:strike/>' : '') + (r.col ? `<w:color w:val="${r.col}"/>` : '') +
+    (sz ? `<w:sz w:val="${sz}"/><w:szCs w:val="${sz}"/>` : '') + (r.u ? '<w:u w:val="single"/>' : '') +
+    (r.bg ? `<w:shd w:val="clear" w:color="auto" w:fill="${r.bg}"/>` : '') + (r.va ? `<w:vertAlign w:val="${r.va}"/>` : '');
   return `<w:r>${rpr ? `<w:rPr>${rpr}</w:rPr>` : ''}<w:t xml:space="preserve">${escapeXml(r.text)}</w:t></w:r>`;
 }
 
@@ -2960,6 +3127,11 @@ function docxTable(rows, ctx) {
     }
   });
   const cols = Math.max(1, ...grid.map((r) => r.length));
+  // ширина столбцов (если известна — например, из PDF): по ячейкам без объединения
+  const colW = Array(cols).fill(0);
+  grid.forEach((r) => r.forEach((g, c) => { if (g && g.cell && g.cell.colspan === 1 && g.cell.w) colW[c] = Math.max(colW[c], g.cell.w); }));
+  const known = colW.every((w) => w > 0);
+  const tw = (pt) => Math.round(pt * 20);
   const border = (s) => `<w:${s} w:val="single" w:sz="4" w:space="0" w:color="808080"/>`;
   const jc = (a) => ({ center: 'center', right: 'right', justify: 'both' }[a] || '');
   const cellXml = (c, span, merge) => {
@@ -2967,12 +3139,15 @@ function docxTable(rows, ctx) {
     const paras = [[]];
     for (const r of (c ? c.runs : [])) { if (r.br) paras.push([]); else paras[paras.length - 1].push(c.th && !r.img ? { ...r, b: true } : r); }
     const al = c && jc(c.align || (c.th ? 'center' : ''));
-    const ps = paras.filter((p, i) => p.length || i === 0).map((p) => `<w:p>${al ? `<w:pPr><w:jc w:val="${al}"/></w:pPr>` : ''}${p.map((r) => docxRun(r, {}, ctx)).join('')}</w:p>`).join('');
-    return `<w:tc><w:tcPr><w:tcW w:w="0" w:type="auto"/>${span > 1 ? `<w:gridSpan w:val="${span}"/>` : ''}${merge || ''}</w:tcPr>${ps || '<w:p/>'}</w:tc>`;
+    // в ячейках абзацы идут без отступа после и с одинарным интервалом — как в таблицах Word
+    const ps = paras.filter((p, i) => p.length || i === 0).map((p) => `<w:p><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/>${al ? `<w:jc w:val="${al}"/>` : ''}</w:pPr>${p.map((r) => docxRun(r, {}, ctx)).join('')}</w:p>`).join('');
+    return `<w:tc><w:tcPr>${known ? `<w:tcW w:w="${tw(colW.slice(cIdx, cIdx + span).reduce((a, b) => a + b, 0))}" w:type="dxa"/>` : '<w:tcW w:w="0" w:type="auto"/>'}${span > 1 ? `<w:gridSpan w:val="${span}"/>` : ''}${merge || ''}</w:tcPr>${ps || '<w:p/>'}</w:tc>`;
   };
+  let cIdx = 0;
   const rowXml = (r) => {
     let out = '';
     for (let c = 0; c < cols; c++) {
+      cIdx = c;
       const g = r[c];
       if (!g) { out += cellXml(null, 1); continue; }
       if (g.cell) { out += cellXml(g.cell, g.cell.colspan, g.cell.rowspan > 1 ? '<w:vMerge w:val="restart"/>' : ''); c += g.cell.colspan - 1; continue; }
@@ -2980,8 +3155,9 @@ function docxTable(rows, ctx) {
     }
     return out;
   };
-  return `<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>${['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map(border).join('')}</w:tblBorders><w:tblCellMar><w:left w:w="80" w:type="dxa"/><w:right w:w="80" w:type="dxa"/></w:tblCellMar></w:tblPr>` +
-    `<w:tblGrid>${'<w:gridCol/>'.repeat(cols)}</w:tblGrid>` +
+  return `<w:tbl><w:tblPr>${known ? `<w:tblW w:w="${tw(colW.reduce((a, b) => a + b, 0))}" w:type="dxa"/>` : '<w:tblW w:w="5000" w:type="pct"/>'}<w:tblBorders>${['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map(border).join('')}</w:tblBorders><w:tblCellMar><w:left w:w="80" w:type="dxa"/><w:right w:w="80" w:type="dxa"/></w:tblCellMar></w:tblPr>` +
+    (known ? '<w:tblLayout w:type="fixed"/>' : '') + '' +
+    `<w:tblGrid>${known ? colW.map((w) => `<w:gridCol w:w="${tw(w)}"/>`).join('') : '<w:gridCol/>'.repeat(cols)}</w:tblGrid>` +
     grid.map((r, i) => `<w:tr>${i === 0 && rows[0] && rows[0].every((c) => c.th) ? '<w:trPr><w:tblHeader/></w:trPr>' : ''}${rowXml(r)}</w:tr>`).join('') +
     '</w:tbl><w:p/>';
 }
@@ -3004,8 +3180,23 @@ async function htmlToDocx(html) {
   const root = document.createElement('div');
   root.innerHTML = html;
   const images = await prepareImages(root);
-  const ctx = { images };
-  const body = collectBlocks(root).map((b) => blockToXml(b, ctx)).join('\n');
+  const blocks = collectBlocks(root);
+  // основная гарнитура и размер — самые частые в тексте (из PDF и веб-страниц), остальное — у отдельных кусков
+  const cnt = {};
+  const count = (runs) => { for (const r of runs || []) if (r.text && (r.ff || r.sz)) { const k = (r.ff || '') + '|' + (r.sz || ''); cnt[k] = (cnt[k] || 0) + r.text.length; } };
+  for (const b of blocks) { if (b.table) b.table.flat().forEach((c) => count(c.runs)); else if (!b.style) count(b.runs); }
+  const top = Object.entries(cnt).sort((a, b) => b[1] - a[1])[0];
+  const def = top ? { ff: top[0].split('|')[0] || 'Calibri', sz: +top[0].split('|')[1] || 11 } : { ff: 'Calibri', sz: 11 };
+  const ctx = { images, def };
+  const body = blocks.map((b) => blockToXml(b, ctx)).join('\n');
+  // лист и поля как в PDF; интервалы между абзацами и строками — тоже
+  const pm = root.querySelector('meta[data-bc-page]');
+  const pg = pm ? pm.dataset.bcPage.split(',').map(Number) : null;
+  const ok = pg && pg[0] > 200 && pg[1] > 200 && pg[0] < 2000 && pg[1] < 2000;
+  const t = (v, lo, hi) => Math.round(Math.min(hi, Math.max(lo, v * 20)));
+  const sect = ok ? `<w:pgSz w:w="${t(pg[0], 4000, 40000)}" w:h="${t(pg[1], 4000, 40000)}"${pg[0] > pg[1] ? ' w:orient="landscape"' : ''}/><w:pgMar w:top="${t(pg[4], 360, 2880)}" w:right="${t(pg[3], 360, 2880)}" w:bottom="${t(pg[5], 360, 2880)}" w:left="${t(pg[2], 360, 2880)}" w:header="708" w:footer="708" w:gutter="0"/>`
+    : '<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="850" w:bottom="1134" w:left="1701" w:header="708" w:footer="708" w:gutter="0"/>';
+  const spacing = ok && pg[7] > 0.9 && pg[7] < 3 ? `<w:spacing w:after="${t(pg[6], 0, 480)}" w:line="${Math.round(Math.min(480, Math.max(220, 240 * pg[7] / 1.15)))}" w:lineRule="auto"/>` : '<w:spacing w:after="160" w:line="276" w:lineRule="auto"/>';
   const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"';
   const zip = new JSZip();
   for (const im of Object.values(images)) zip.file(`word/media/${im.id}.${im.ext}`, im.b64, { base64: true });
@@ -3030,15 +3221,15 @@ ${Object.values(images).map((im) => `<Relationship Id="rId_${im.id}" Type="http:
   const heading = (n, sz) => `<w:style w:type="paragraph" w:styleId="Heading${n}"><w:name w:val="heading ${n}"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="240" w:after="120"/><w:outlineLvl w:val="${n - 1}"/></w:pPr><w:rPr><w:b/><w:sz w:val="${sz}"/></w:rPr></w:style>`;
   zip.file('word/styles.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:styles ${W}>
-<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Calibri" w:eastAsia="Calibri"/><w:sz w:val="22"/><w:lang w:val="ru-RU"/></w:rPr></w:rPrDefault>
-<w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>
+<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="${escapeXml(def.ff)}" w:hAnsi="${escapeXml(def.ff)}" w:cs="${escapeXml(def.ff)}" w:eastAsia="${escapeXml(def.ff)}"/><w:sz w:val="${Math.round(def.sz * 2)}"/><w:szCs w:val="${Math.round(def.sz * 2)}"/><w:lang w:val="ru-RU"/></w:rPr></w:rPrDefault>
+<w:pPrDefault><w:pPr>${spacing}</w:pPr></w:pPrDefault></w:docDefaults>
 <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>
 ${heading(1, 32)}${heading(2, 28)}${heading(3, 24)}
 </w:styles>`);
   zip.file('word/document.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document ${W}><w:body>
 ${body || '<w:p/>'}
-<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="850" w:bottom="1134" w:left="1701" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr>
+<w:sectPr>${sect}</w:sectPr>
 </w:body></w:document>`);
   return zip.generateAsync({ type: 'blob', mimeType: MIME.docx });
 }
