@@ -1226,6 +1226,7 @@ async function* pdfPages(file, width = 1700, opt = {}) {
       if (K > 1) for (let q = p; q <= Math.min(n, p + K * 2 - 1); q++) htmlOf(q);
       yield {
         index: p, total: n, text, content, textShare, canvas: () => renderPdfPage(page, width),
+        pageW: page.getViewport({ scale: 1 }).width, imageCover: () => pdfImageCover(page),
         html: K > 1 ? () => htmlOf(p).finally(() => ahead.delete(p)) : () => pdfPageToHtml(page, content, docs[0].state),
       };
     }
@@ -1820,7 +1821,7 @@ async function pdfPageToHtml(page, content, state = {}) {
     const lineIn = inGaps.length >= 2 ? median(inGaps) : bodySize * 1.15;
     const paraGaps = [];
     for (let i = 1; i < paras.length; i++) { const a = paras[i - 1].lines.at(-1), b = paras[i].lines[0]; const g = b.y - a.y - lineIn; if (g > 0 && g < lineIn * 3 && Math.abs(a.size - bodySize) < 1 && Math.abs(b.size - bodySize) < 1) paraGaps.push(g); }
-    const yTop = Math.min(textLines[0].y - textLines[0].size, ...tables.map((t) => t.y0)), yBot = Math.max(textLines.at(-1).y, ...tables.map((t) => t.y1));
+    const yTop = Math.min(textLines[0].y - textLines[0].size, ...tables.map((t) => t.y0)), yBot = Math.max(textLines.at(-1).y, ...tables.map((t) => t.y1), ...crops.map((m) => m.y + m.h)); // картинки тоже заполняют лист
     const top = Math.max(18, yTop), bottom = Math.max(18, H - yBot);
     const minX = Math.min(...textLines.map((l) => l.x0), ...tables.map((t) => t.x0)), maxX = Math.max(right, ...textLines.map((l) => l.x1));
     // последнее число — насколько заполнен лист: короткая страница значит, что автор сам начал новую
@@ -2162,6 +2163,99 @@ async function imageToXlsx(file, ext, opts, onProgress, onStatus) {
 
 /** Текст всех страниц; страницы без текстового слоя (сканы) распознаются OCR. */
 /** Страница целиком картинкой (обложка); почти белая страница — пропускается */
+/** Какую долю страницы занимают картинки (скан — одна картинка на весь лист) → { cover, count } */
+async function pdfImageCover(page) {
+  try {
+    const OPS = pdfjsLib.OPS, ops = await page.getOperatorList();
+    const v = page.getViewport({ scale: 1 }), area = v.width * v.height;
+    const mul = (m, n) => [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3], m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]];
+    let ctm = [1, 0, 0, 1, 0, 0], best = 0, count = 0;
+    const rects = [];
+    const st = [];
+    for (let i = 0; i < ops.fnArray.length; i++) {
+      const f = ops.fnArray[i];
+      if (f === OPS.save) st.push(ctm);
+      else if (f === OPS.restore) ctm = st.pop() || ctm;
+      else if (f === OPS.transform) ctm = mul(ctm, ops.argsArray[i]);
+      else if (f === OPS.paintFormXObjectBegin) { st.push(ctm); if (ops.argsArray[i] && ops.argsArray[i][0]) ctm = mul(ctm, ops.argsArray[i][0]); }
+      else if (f === OPS.paintFormXObjectEnd) ctm = st.pop() || ctm;
+      else if (f === OPS.paintImageXObject || f === OPS.paintInlineImageXObject || f === OPS.paintJpegXObject) {
+        // площадь картинки на листе (с учётом поворота)
+        const w = Math.hypot(ctm[0], ctm[1]), h = Math.hypot(ctm[2], ctm[3]);
+        if (w * h > area * 0.01) {
+          count++; best = Math.max(best, Math.min(1, (w * h) / area));
+          // рамка на листе (сверху вниз, в pt): углы единичного квадрата картинки
+          const pts = [[0, 0], [1, 0], [0, 1], [1, 1]].map(([u, q]) => [ctm[0] * u + ctm[2] * q + ctm[4], v.height - (ctm[1] * u + ctm[3] * q + ctm[5])]);
+          const xs = pts.map((t) => t[0]), ys = pts.map((t) => t[1]);
+          rects.push([Math.max(0, Math.min(...xs)), Math.max(0, Math.min(...ys)), Math.min(v.width, Math.max(...xs)), Math.min(v.height, Math.max(...ys))]);
+        }
+      }
+    }
+    return { cover: best, count, rects };
+  } catch { return { cover: 1, count: 1, rects: [] }; }
+}
+
+/**
+ * Страница-рисунок (фото, графики) → картинки в документ: белые поля обрезаются, рисунки, разделённые
+ * пустой полосой, становятся отдельными картинками своего настоящего размера.
+ */
+function pageFiguresHtml(c, pageWpt, rects) {
+  // рамки картинок известны из PDF — вырезаем ровно их (рисунок с белыми местами внутри не режется на куски)
+  if (rects && rects.length) {
+    const k = c.width / pageWpt;
+    const list = rects.map((q) => q.slice()).sort((a, b) => a[1] - b[1] || a[0] - b[0]);
+    // наложенные друг на друга картинки — одна
+    const merged = [];
+    for (const q of list) {
+      const m = merged.find((o) => q[0] < o[2] && q[2] > o[0] && q[1] < o[3] && q[3] > o[1]);
+      if (m) { m[0] = Math.min(m[0], q[0]); m[1] = Math.min(m[1], q[1]); m[2] = Math.max(m[2], q[2]); m[3] = Math.max(m[3], q[3]); } else merged.push(q);
+    }
+    return merged.map(([x0, y0, x1, y1]) => {
+      const sx = Math.max(0, Math.floor(x0 * k)), sy = Math.max(0, Math.floor(y0 * k));
+      const sw = Math.max(1, Math.min(c.width - sx, Math.ceil((x1 - x0) * k))), sh = Math.max(1, Math.min(c.height - sy, Math.ceil((y1 - y0) * k)));
+      const cut = document.createElement('canvas'); cut.width = sw; cut.height = sh;
+      cut.getContext('2d').drawImage(c, sx, sy, sw, sh, 0, 0, sw, sh);
+      const wPx = Math.round((x1 - x0) * 96 / 72), hPx = Math.round((y1 - y0) * 96 / 72);
+      const mid = (x0 + x1) / 2 / pageWpt;
+      return `<p${Math.abs(mid - 0.5) < 0.06 && x1 - x0 < pageWpt * 0.7 ? ' style="text-align:center"' : ''}><img src="${cut.toDataURL('image/jpeg', 0.9)}" width="${wPx}" height="${hPx}"></p>`;
+    }).join('\n');
+  }
+  const W = 300, H = Math.max(1, Math.round(W * c.height / c.width));
+  const s = document.createElement('canvas'); s.width = W; s.height = H;
+  const g = s.getContext('2d', { willReadFrequently: true });
+  g.drawImage(c, 0, 0, W, H);
+  const d = g.getImageData(0, 0, W, H).data;
+  const ink = (x, y) => { const i = (y * W + x) * 4; return Math.min(d[i], d[i + 1], d[i + 2]) < 235; };
+  const rowInk = new Uint16Array(H);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (ink(x, y)) rowInk[y]++;
+  const ptPerPx = pageWpt / W, gap = Math.max(2, Math.round(12 / ptPerPx));
+  // полосы строк с «чернилами», разделённые пустыми промежутками от 12 pt
+  const bands = [];
+  let y0 = -1, blank = 0;
+  for (let y = 0; y <= H; y++) {
+    const on = y < H && rowInk[y] > 1;
+    if (on) { if (y0 < 0) y0 = y; blank = 0; }
+    else if (y0 >= 0 && (++blank >= gap || y === H)) { bands.push([y0, y - blank + 1]); y0 = -1; blank = 0; }
+  }
+  const out = [];
+  for (const [a, b] of bands) {
+    if (b - a < 3) continue;
+    let x0 = W, x1 = -1;
+    for (let y = a; y < b; y++) for (let x = 0; x < W; x++) if (ink(x, y)) { if (x < x0) x0 = x; if (x > x1) x1 = x; }
+    if (x1 - x0 < 3) continue;
+    const k = c.width / W, pad = 1;
+    const sx = Math.max(0, Math.floor((x0 - pad) * k)), sy = Math.max(0, Math.floor((a - pad) * k));
+    const sw = Math.min(c.width - sx, Math.ceil((x1 - x0 + 1 + 2 * pad) * k)), sh = Math.min(c.height - sy, Math.ceil((b - a + 2 * pad) * k));
+    const cut = document.createElement('canvas'); cut.width = sw; cut.height = sh;
+    cut.getContext('2d').drawImage(c, sx, sy, sw, sh, 0, 0, sw, sh);
+    // размер в документе — как на странице PDF (px при 96 dpi)
+    const wPx = Math.round((x1 - x0 + 1 + 2 * pad) * ptPerPx * 96 / 72), hPx = Math.round(wPx * sh / sw);
+    const mid = (x0 + x1) / 2 / W;
+    out.push(`<p${Math.abs(mid - 0.5) < 0.06 ? ' style="text-align:center"' : ''}><img src="${cut.toDataURL('image/jpeg', 0.9)}" width="${wPx}" height="${hPx}"></p>`);
+  }
+  return out.join('\n');
+}
+
 function pageImageHtml(c) {
   const s = document.createElement('canvas');
   s.width = 60; s.height = Math.max(1, Math.round(60 * c.height / c.width));
@@ -2180,11 +2274,15 @@ async function pagesToHtml(file, ext, onProgress, onStatus) {
   let ocrCount = 0, runner = null, pipe = null, done = 0;
   for await (const pg of pagesOf(file, ext, { parallel: true })) {
     const text = pg.text;
-    if (text.replace(/\s/g, '').length < 10 && pg.textShare >= 0.6) {
+    const textless = text.replace(/\s/g, '').length < 10;
+    // страница без текста, но и не скан: картинки занимают не весь лист (фото и графики, вставленные в документ)
+    let figures = false, cover = null;
+    if (textless && pg.imageCover) { cover = await pg.imageCover(); figures = cover.count > 0 && cover.cover < 0.8; }
+    if (textless && (pg.textShare >= 0.6 || figures)) {
       // в документе с текстом страница без текста — обложка, рисунок или пустая: вставляем картинкой (распознавать нечего)
       onStatus(`Чтение: страница ${pg.index} из ${pg.total}…`);
       const c = await pg.canvas();
-      const html = pageImageHtml(c);
+      const html = pg.pageW ? pageFiguresHtml(c, pg.pageW, figures ? cover.rects : null) : pageImageHtml(c);
       c.width = c.height = 0;
       const idx = pages.length;
       pages.push(html);
@@ -2198,7 +2296,7 @@ async function pagesToHtml(file, ext, onProgress, onStatus) {
         if (!ocrWorkerPromise) onStatus('Загрузка модуля распознавания текста (один раз)…');
         // сначала один распознаватель: в книге со сканом-обложкой не ждём загрузки четырёх
         runner = await ocrRunner(1);
-        pipe = orderedPipe(OCR_POOL_SIZE + 1, (i, t) => { if (t != null) pages[i] = textToHtml(t); onProgress(++done / pg.total * 0.9); });
+        pipe = orderedPipe(OCR_POOL_SIZE + 1, (i, t) => { if (t != null) pages[i] = typeof t === 'object' ? t.html : textToHtml(t); onProgress(++done / pg.total * 0.9); });
         for (let k = 0; k < pages.length; k++) pipe.skip(k, null); // страницы до первого скана уже готовы
       }
       if (ocrCount >= 3) runner.grow();
@@ -2206,7 +2304,14 @@ async function pagesToHtml(file, ext, onProgress, onStatus) {
       const c = await pg.canvas();
       const idx = pages.length;
       pages.push('');
-      await pipe.submit(idx, runner.run((w) => w.recognize(c)).then(({ data }) => { c.width = c.height = 0; return data.text; }));
+      const pw = pg.pageW;
+      await pipe.submit(idx, runner.run((w) => w.recognize(c)).then(({ data }) => {
+        // распознаватель не уверен (рукопись, фото, схема) — бессмысленный текст не нужен, оставляем страницу картинкой
+        const words = (data.text.match(/[A-Za-zА-Яа-яЁё]{3,}/g) || []).length;
+        const out = data.confidence < 55 || words < 3 ? { html: pw ? pageFiguresHtml(c, pw) : pageImageHtml(c) } : data.text;
+        c.width = c.height = 0;
+        return out;
+      }));
       if (pg.release) pg.release();
       continue;
     }

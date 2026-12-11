@@ -619,9 +619,17 @@ function statsConvert(target, from, ok = true, ms = 0) {
   statsUse(`use-${ok ? 'ok' : 'err'}-${f}-${t}`, `${ok ? 'Конвертация' : 'Ошибка'} ${f.toUpperCase()} → ${t.toUpperCase()}`);
   if (ok && ms > 15000) statsUse(`use-slow-${f}-${t}`, `Долго (>15 с) ${f.toUpperCase()} → ${t.toUpperCase()}`);
 }
-/** Инструмент (объединить PDF, сжать, подпись…) — когда результат сохранён */
+/**
+ * Инструмент (объединить PDF, сжать, подпись…) — когда результат сохранён. Считается один раз
+ * за открытие окна «Инструменты»: десять сохранений подряд в «Страницах» — одно использование, а не десять.
+ */
 function statsTool(name) {
   const n = String(name || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12);
-  if (n) statsUse(`use-tool-${n}`, `Инструмент: ${n}`);
+  if (!n) return;
+  const seen = STATS.toolSeen || (STATS.toolSeen = new Set());
+  if (seen.has(n)) return;
+  seen.add(n);
+  statsUse(`use-tool-${n}`, `Инструмент: ${n}`);
 }
+document.getElementById('toolsDlg')?.addEventListener('close', () => { STATS.toolSeen = null; });
 statsStart();

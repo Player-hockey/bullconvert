@@ -515,8 +515,30 @@ async function docxToPdf(file, onStatus) {
           const dim = (n) => { const m = new RegExp(`${n}:\\s*([\\d.]+)(pt|px|in|cm|mm)?`).exec(style); if (!m) return null; const v = +m[1]; return { pt: v, px: v * 0.75, in: v * 72, cm: v * 28.35, mm: v * 2.835 }[m[2] || 'pt']; };
           w = dim('width'); h = dim('height');
         }
-        const url = await imageData(ctx.rels[rid]);
+        let url = await imageData(ctx.rels[rid]);
         if (url) {
+          // поворот, отражение и обрезка, заданные в Word (фото с телефона часто повёрнуто именно так)
+          const pic = el.getElementsByTagNameNS('*', 'pic')[0] || el;
+          const xfrm = pic.getElementsByTagNameNS('*', 'xfrm')[0];
+          const src = pic.getElementsByTagNameNS('*', 'srcRect')[0];
+          const tf = {
+            rot: xfrm ? ((AN(xfrm, 'rot', 0) / 60000) % 360 + 360) % 360 : 0,
+            flipH: xfrm ? /^(1|true)$/.test(A(xfrm, 'flipH') || '') : false,
+            flipV: xfrm ? /^(1|true)$/.test(A(xfrm, 'flipV') || '') : false,
+            crop: src ? ['l', 't', 'r', 'b'].map((k) => (AN(src, k, 0) || 0) / 100000) : null,
+          };
+          if (tf.crop && !tf.crop.some((v) => v)) tf.crop = null;
+          if (tf.rot || tf.flipH || tf.flipV || tf.crop) {
+            const out = await docxTransformImage(url, tf);
+            if (out) {
+              url = out;
+              // рамка повёрнутой картинки: 90° и 270° — ширина и высота меняются местами, иной угол — описанный прямоугольник
+              if (tf.rot && w && h) {
+                const a = tf.rot * Math.PI / 180, c = Math.abs(Math.cos(a)), sn = Math.abs(Math.sin(a));
+                [w, h] = [w * c + h * sn, w * sn + h * c];
+              }
+            }
+          }
           if (runs.length) flush();
           parts.push({ image: url, width: w, height: h, float: fp });
         }
@@ -595,6 +617,7 @@ async function docxToPdf(file, onStatus) {
     let pendingBreak = !!pp.pageBreakBefore;
     const mk = (n) => { if (pendingBreak) { n.pageBreak = 'before'; pendingBreak = false; } nodes.push(n); };
     let firstLine = true;
+    const hasImage = parts.some((x) => x.image && !(x.float && !cell));
     for (const part of parts) {
       if (part.pageBreak) { pendingBreak = true; continue; }
       // в теле документа — по координатам; в ячейках таблиц координаты не посчитать, оставляем на месте
@@ -605,12 +628,13 @@ async function docxToPdf(file, onStatus) {
         // картинка не может быть шире колонки и выше страницы — иначе вёрстка PDF зацикливается
         const maxW = Math.max(10, (cell ? cell.width : contentW) - left - right);
         const maxH = Math.max(10, contentH - 6);
-        const n = { image: part.image, margin: [left, part.formula ? 3 : 0, right, part.formula ? 3 : 0], alignment: part.align || (align === 'justify' ? 'left' : align) };
+        const n = { image: part.image, margin: [left, (firstLine ? before : 0) + (part.formula ? 3 : 0), right, part.formula ? 3 : 0], alignment: part.align || (align === 'justify' ? 'left' : align) };
         if (w > 0.5 && h > 0.5) {
           const k = Math.min(1, maxW / w, maxH / h);
           n.width = w * k; n.height = h * k;
         } else n.fit = [maxW, maxH];
         mk(n);
+        firstLine = false;
         continue;
       }
       let text = part.runs;
@@ -631,6 +655,9 @@ async function docxToPdf(file, onStatus) {
       }
       const empty = !text.some((r) => r.text && r.text !== '\n');
       if (empty && !firstLine) continue;
+      // в абзаце с картинкой пустые куски текста строки не дают (у Word строка — это сама картинка);
+      // иначе под картинкой на всю страницу появлялась лишняя строка и переезжала на следующую страницу
+      if (empty && hasImage) continue;
       if (empty) { useFont(fam, false, false); text = [{ text: ' ', font: fam, fontSize: cell?.exactH ? emptySize : markSize }]; }
       const n = { text, alignment: align, lineHeight, preserveLeadingSpaces: true, preserveTrailingSpaces: empty };
       if (firstLine && label && label.text) {
@@ -657,6 +684,16 @@ async function docxToPdf(file, onStatus) {
     if (!nodes.length) {
       useFont(fam, false, false);
       mk({ text: [{ text: ' ', font: fam, fontSize: cell?.exactH ? emptySize : markSize }], lineHeight, margin: [left, before, right, 0] });
+    }
+    // запрет висячих строк (как в Word по умолчанию): абзац в 2–3 строки не разрывается между страницами —
+    // одна строка внизу страницы или одна вверху следующей выглядит небрежно
+    // абзацы основного текста (не в таблице) — только для них работает перенос висячей строки
+    if (!cell) for (const n of nodes) if (Array.isArray(n.text)) n.text._bcBody = true;
+    if (!cell && pp.widowControl !== false && nodes.length === 1 && Array.isArray(nodes[0].text) && !nodes[0].pageBreak) {
+      const n = nodes[0];
+      const chars = n.text.reduce((a, r) => a + String(r.text || '').length * (r.fontSize || markSize), 0);
+      const lines = (chars * 0.5) / Math.max(50, contentW - left - right);
+      if (lines > 1 && lines < 3.2) n.unbreakable = true;
     }
     if (pendingBreak) nodes.push({ text: '', pageBreak: 'after' });
     // интервал после — к последнему элементу
@@ -898,9 +935,18 @@ async function docxToPdf(file, onStatus) {
 
   // метки плавающих объектов: где на какой странице оказались
   const pos = {};
-  let fnPos = {};
-  if (floats.length || noteBlocks.length) dd.pageBreakBefore = (node) => {
+  let fnPos = {}, orphans = 0;
+  dd.pageBreakBefore = (node) => {
     if (node.id && node.startPosition) { if (/^bcfloat/.test(node.id)) pos[node.id] = node.startPosition; else if (/^bcfn-/.test(node.id)) fnPos[node.id] = node.startPosition.pageNumber; }
+    // висячая строка: от абзаца на странице поместилась только первая строка — весь абзац на следующую (как в Word).
+    // Каждый такой перенос — повторная вёрстка всего документа, поэтому не больше 12 раз
+    if (orphans < 12 && Array.isArray(node.text) && node.text._bcBody && node.startPosition && node.pageNumbers && node.pageNumbers.length > 1) {
+      const sp = node.startPosition;
+      const fs = Math.max(8, ...node.text.map((r) => +r.fontSize || 0).filter(Boolean), (defR.sz ?? 24) / 2);
+      const reserveNow = window.bcPageReserve ? +window.bcPageReserve(sp.pageNumber - 1) || 0 : 0;
+      const room = mar.t + sp.pageInnerHeight - reserveNow - sp.top;
+      if (room < fs * 1.15 * 1.15 * 1.9 && sp.top > mar.t + 40) { orphans++; node.text._bcOrphan = true; return true; }
+    }
     return false;
   };
   let bytes;
@@ -915,6 +961,8 @@ async function docxToPdf(file, onStatus) {
     if (!n || typeof n !== 'object') return;
     if (Array.isArray(n)) { for (const x of n) unmark(x); return; }
     delete n.pageBreakCalculated;
+    // перенос из-за висячей строки решается заново при каждой вёрстке
+    if (Array.isArray(n.text) && n.text._bcOrphan && n.pageBreak === 'before') { delete n.pageBreak; n.text._bcOrphan = false; }
     for (const k in n) { const v = n[k]; if (v && typeof v === 'object' && k !== 'nodeInfo' && k !== 'positions' && k !== '_inlines') unmark(v); }
   }
   async function layoutWithFootnotes() {
@@ -949,7 +997,7 @@ async function docxToPdf(file, onStatus) {
     try {
       for (let pass = 0; pass < 5; pass++) {
         window.bcPageReserve = (idx) => reserve[idx + 1] || 0;
-        fnPos = {};
+        fnPos = {}; orphans = 0;
         // pdfmake помечает проверенные узлы и при повторной вёрстке их пропускает — снимаем пометки
         unmark(dd.content);
         out = await make(dd);
@@ -1023,6 +1071,35 @@ async function docxToPdf(file, onStatus) {
     }
   }
   return { blob: new Blob([bytes], { type: 'application/pdf' }), skippedImages };
+}
+
+/** Картинка с поворотом/отражением/обрезкой из Word → новая картинка (data: URL); null — не вышло */
+async function docxTransformImage(url, tf) {
+  try {
+    const img = await imageFromUrl(url);
+    let sw = img.naturalWidth, sh = img.naturalHeight, sx = 0, sy = 0;
+    if (tf.crop) {
+      const [l, t, r, b] = tf.crop;
+      sx = Math.max(0, l * sw); sy = Math.max(0, t * sh);
+      sw = Math.max(1, sw * (1 - Math.max(0, l) - Math.max(0, r))); sh = Math.max(1, sh * (1 - Math.max(0, t) - Math.max(0, b)));
+    }
+    const a = (tf.rot || 0) * Math.PI / 180, c = Math.abs(Math.cos(a)), s = Math.abs(Math.sin(a));
+    const W = Math.round(sw * c + sh * s), H = Math.round(sw * s + sh * c);
+    const cv = document.createElement('canvas');
+    cv.width = Math.max(1, W); cv.height = Math.max(1, H);
+    const g = cv.getContext('2d');
+    const jpeg = /^data:image\/jpe?g/i.test(url);
+    if (jpeg) { g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height); }
+    g.translate(cv.width / 2, cv.height / 2);
+    g.rotate(a);
+    g.scale(tf.flipH ? -1 : 1, tf.flipV ? -1 : 1);
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(img, sx, sy, sw, sh, -sw / 2, -sh / 2, sw, sh);
+    return cv.toDataURL(jpeg ? 'image/jpeg' : 'image/png', 0.92);
+  } catch (e) {
+    console.warn('Не удалось повернуть картинку:', e);
+    return null;
+  }
 }
 
 /** Регистрирует в pdfmake шрифты Tinos/Arimo/Carlito/Cousine (скачиваются один раз и кэшируются) */
