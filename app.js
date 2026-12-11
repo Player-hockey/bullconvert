@@ -4994,7 +4994,7 @@ async function pollAdmin() {
     b.hidden = false;
     b.classList.add('visitors');
     b.textContent = `👁 ${n}`;
-    $('adminBtn').title = `Посетителей сегодня: ${n}` + (t.site == null ? ' (только этот компьютер — подключите ключ GoatCounter, чтобы видеть публичный сайт)' : ` — сайт ${t.site}, этот компьютер ${t.local || 0}`);
+    $('adminBtn').title = `Посетителей сегодня: ${n}` + (t.site == null ? ' (только домашняя сеть — подключите ключ GoatCounter, чтобы видеть публичный сайт)' : ` — сайт ${t.site}, домашняя сеть ${t.local || 0}`);
   } catch { /* сервер недоступен */ }
 }
 if (onThisPC && location.protocol.startsWith('http')) { pollAdmin(); setInterval(pollAdmin, 10000); }

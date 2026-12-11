@@ -549,10 +549,20 @@ const STATS = {
   server: !location.hostname.endsWith('github.io') && location.protocol.startsWith('http') && !['localhost', '127.0.0.1', 'bullconvert.localhost'].includes(location.hostname),
   // компьютер владельца: его собственные конвертации считаются отдельно («ваши», не посетители)
   own: location.protocol.startsWith('http') && ['localhost', '127.0.0.1', 'bullconvert.localhost'].includes(location.hostname),
-  gc: location.hostname.endsWith('github.io') && typeof SITE_CONFIG !== 'undefined' && !!SITE_CONFIG.goatcounter,
+  // компьютер владельца на публичном сайте не считается: отметка ставится ссылкой из панели администратора (?nostats=1)
+  gc: location.hostname.endsWith('github.io') && typeof SITE_CONFIG !== 'undefined' && !!SITE_CONFIG.goatcounter && !statsOff(),
   started: false,
   queue: [],   // события до загрузки счётчика (результат бывает готов раньше, чем загрузится count.js)
 };
+/** Этот браузер исключён из статистики (компьютер владельца) */
+function statsOff() {
+  try {
+    const q = new URLSearchParams(location.search).get('nostats');
+    if (q === '1' && localStorage.getItem('bcNoStats') !== '1') { localStorage.setItem('bcNoStats', '1'); setTimeout(() => alert('Готово: этот браузер больше не учитывается в статистике BullConvert.'), 600); }
+    if (q === '0') localStorage.removeItem('bcNoStats');
+    return localStorage.getItem('bcNoStats') === '1' || localStorage.getItem('skipgc') === 't';
+  } catch { return false; }
+}
 function gcSend(path, title) {
   if (!STATS.gc) return;
   if (window.goatcounter && window.goatcounter.count) {
@@ -604,7 +614,8 @@ function statsUse(path, title) {
     if (n > 1) gcPath = `${path}-${n}`;
   }
   gcSend(gcPath, title);
-  if (STATS.server || STATS.own) fetch(`/api/stat?e=use&p=${encodeURIComponent(path)}`, { method: 'POST', keepalive: true }).catch(() => {});
+  // компьютер владельца (STATS.own) не считается вовсе
+  if (STATS.server) fetch(`/api/stat?e=use&p=${encodeURIComponent(path)}`, { method: 'POST', keepalive: true }).catch(() => {});
   // один раз за сеанс — кто реально пользуется: телефон или компьютер, установленное приложение или сайт
   if (!STATS.who) {
     STATS.who = true;
