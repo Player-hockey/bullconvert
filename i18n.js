@@ -10,6 +10,9 @@
 const I18N_EN = {
   // шапка и общие
   'Инструменты': 'Tools', '🛠 Инструменты': '🛠 Tools', '🕘 История': '🕘 History', '⤓ Установить приложение': '⤓ Install app',
+  'Сервер BullConvert выключен.': 'The BullConvert server is off.', 'Запустить сервер': 'Start the server',
+  'Поэтому не видно кнопки «Администратор». Обычные конвертации работают и без него.': 'That is why the Admin button is missing. Ordinary conversions work without it.',
+  'Запускаю… Если браузер спросит «Открыть приложение?» — согласитесь.': 'Starting… If the browser asks to open the app, agree.',
   '📱 Другие устройства': '📱 Other devices', '⚙ Администратор': '⚙ Admin',
   'Документы, PDF, книги, DjVu, фото, таблицы, аудио, видео, архивы': 'Documents, PDF, e-books, DjVu, photos, spreadsheets, audio, video, archives',
   ', чертежи КОМПАС и AutoCAD': ', KOMPAS and AutoCAD drawings',

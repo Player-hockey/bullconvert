@@ -4981,9 +4981,51 @@ try { if (localStorage.getItem('bcOffline')) $('offlineMsg').textContent = '✓ 
 
 /* ---- Администратор: кнопка и счётчик посетителей за сегодня (только на этом компьютере) ---- */
 
+/**
+ * Сервер закрылся, а страница открылась из кэша: админки и программ компьютера нет.
+ * Показываем причину и кнопку запуска (только на этом компьютере).
+ */
+let serverOffBanner = null, serverMisses = 0;
+function showServerOff() {
+  if (serverOffBanner || TEST_MODE) return;
+  $('adminBtn').hidden = true;
+  const box = document.createElement('div');
+  box.className = 'banner';
+  box.innerHTML = '<div class="banner-text"><b>Сервер BullConvert выключен.</b> Поэтому не видно кнопки «Администратор». Обычные конвертации работают и без него.</div>';
+  const btn = document.createElement('button');
+  btn.className = 'btn primary';
+  btn.textContent = 'Запустить сервер';
+  box.append(btn);
+  document.querySelector('.top').after(box);
+  serverOffBanner = box;
+  const text = box.querySelector('.banner-text');
+  btn.onclick = async () => {
+    btn.disabled = true;
+    text.textContent = 'Запускаю… Если браузер спросит «Открыть приложение?» — согласитесь.';
+    location.href = 'bullconvert://start'; // обработчик ставит «Установить ярлык и автозапуск.bat»
+    for (let i = 0; i < 40 && serverOffBanner === box; i++) {
+      await new Promise((r) => setTimeout(r, 1000));
+      await pollAdmin();
+    }
+    if (serverOffBanner !== box) return;
+    btn.disabled = false;
+    text.innerHTML = 'Не получилось запустить. Откройте папку конвертера и запустите <b>Установить ярлык и автозапуск.bat</b>, затем ярлык <b>BullConvert</b> на рабочем столе.';
+  };
+}
+function serverBack() {
+  serverMisses = 0;
+  if (!serverOffBanner) return;
+  serverOffBanner.remove();
+  serverOffBanner = null;
+  detectServer(); // КОМПАС, Word и архивы снова доступны
+}
+
 async function pollAdmin() {
+  let r;
+  try { r = await fetch('/api/admin/state', { headers: { 'X-BC-Admin': '1' }, cache: 'no-store' }); }
+  catch { if (++serverMisses >= 2) showServerOff(); return; } // один пропуск — сервер мог быть занят
+  serverBack();
   try {
-    const r = await fetch('/api/admin/state', { headers: { 'X-BC-Admin': '1' }, cache: 'no-store' });
     if (!r.ok) return;
     const s = await r.json();
     $('adminBtn').hidden = false;
@@ -4997,11 +5039,14 @@ async function pollAdmin() {
     $('adminBtn').title = `Посетителей сегодня: ${n}` + (t.site == null ? ' (только домашняя сеть — подключите ключ GoatCounter, чтобы видеть публичный сайт)' : ` — сайт ${t.site}, домашняя сеть ${t.local || 0}`);
   } catch { /* сервер недоступен */ }
 }
-if (onThisPC && location.protocol.startsWith('http')) { pollAdmin(); setInterval(pollAdmin, 10000); }
+if (onThisPC && location.protocol.startsWith('http')) {
+  pollAdmin().then(() => { if (serverMisses) setTimeout(pollAdmin, 1500); });
+  setInterval(pollAdmin, 10000);
+}
 
 // Возможности компьютера владельца (КОМПАС/DWG, RAR/7Z) включаются только когда
 // BullConvert открыт на этом компьютере и его сервер отвечает
-(async () => {
+async function detectServer() {
   if (!onThisPC || !location.protocol.startsWith('http')) return;
   try {
     const st = await (await fetch('/api/status', { cache: 'no-store' })).json();
@@ -5021,6 +5066,7 @@ if (onThisPC && location.protocol.startsWith('http')) { pollAdmin(); setInterval
     }
     updateToolbar();
   } catch { /* сервера нет — только браузерные форматы */ }
-})();
+}
+detectServer();
 
 autoConnect();
