@@ -87,9 +87,10 @@ async function docxToPdf(file, onStatus) {
   const relsOf = async (part) => {
     const dir = part.slice(0, part.lastIndexOf('/'));
     const d = await read(`${dir}/_rels/${part.split('/').pop()}.rels`);
-    const m = {};
+    const m = {}, links = {}; // links — адреса ссылок, отдельно от частей файла
+    Object.defineProperty(m, 'links', { value: links });
     if (d) for (const r of d.getElementsByTagNameNS('*', 'Relationship')) {
-      if (r.getAttribute('TargetMode') === 'External') continue;
+      if (r.getAttribute('TargetMode') === 'External') { if (/hyperlink$/.test(r.getAttribute('Type') || '')) links[r.getAttribute('Id')] = safeHref(r.getAttribute('Target')); continue; }
       m[r.getAttribute('Id')] = resolvePath(dir, r.getAttribute('Target') || '');
     }
     return m;
@@ -381,7 +382,7 @@ async function docxToPdf(file, onStatus) {
     let runs = [];
     const flush = () => { parts.push({ runs }); runs = []; };
     const fields = []; // стек: 'code' | 'res'
-    let instr = '';
+    let instr = '', curLink = ''; // адрес ссылки, внутри которой идёт текст
     const visible = () => fields.every((f) => f.state === 'res');
 
     const addText = (text, rp) => {
@@ -399,6 +400,8 @@ async function docxToPdf(file, onStatus) {
       if (deco.length) run.decoration = deco.length === 1 ? deco[0] : deco;
       if (rp.color) run.color = rp.color;
       if (rp.hl) run.background = rp.hl;
+      const link = curLink || (fields.find((f) => f.link) || {}).link;
+      if (link) run.link = link;
       // pdfmake уменьшает индексы только без явного размера шрифта — уменьшаем сами
       if (rp.va === 'superscript') { run.sup = true; run.fontSize = size * 0.58; }
       if (rp.va === 'subscript') { run.sub = true; run.fontSize = size * 0.58; }
@@ -422,6 +425,8 @@ async function docxToPdf(file, onStatus) {
                   if (t === 'begin') { fields.push({ state: 'code' }); instr = ''; }
                   else if (t === 'separate') {
                     if (!fields.length) break;
+                    const hl = instr.match(/^\s*HYPERLINK\s+"([^"]+)"/i);
+                    if (hl) fields[fields.length - 1].link = safeHref(hl[1]);
                     // номер страницы в колонтитуле: сохранённое Word значение не годится — подставляем настоящий номер
                     if (ctx.fieldPage && /^\s*(PAGE|NUMPAGES)\b/.test(instr)) {
                       fields[fields.length - 1].state = 'skip';
@@ -459,7 +464,13 @@ async function docxToPdf(file, onStatus) {
           }
           case 'hyperlink': case 'smartTag': case 'customXml': case 'ins': case 'fldSimple': case 'dir': case 'bdo':
             if (el.localName === 'fldSimple' && ctx.fieldPage && /^\s*(PAGE|NUMPAGES)\b/.test(A(el, 'instr') || '')) { addText(/NUMPAGES/.test(A(el, 'instr')) ? '\u0002' : '\u0001', runProps(K(el, 'r') || el)); break; }
-            await walk(el); break;
+            {
+              const before = curLink;
+              if (el.localName === 'hyperlink') curLink = (ctx.rels.links && ctx.rels.links[A(el, 'id')]) || '';
+              await walk(el);
+              curLink = before;
+            }
+            break;
           case 'sdt': await walk(K(el, 'sdtContent') || el); break;
           case 'oMathPara': case 'oMath': {
             if (!visible()) break;

@@ -60,6 +60,12 @@
             <option value="320">320 кбит/с</option>
           </select>
         </label>
+        <label>Разделитель в CSV
+          <select id="csvSep">
+            <option value="," selected>Запятая (обычный)</option>
+            <option value=";">Точка с запятой (для русского Excel)</option>
+          </select>
+        </label>
         <label>Имя результата
           <input id="nameTpl" placeholder="{имя}" title="Шаблон: {имя} — имя исходного файла, {дата}, {номер} — по порядку в списке, {формат}. Например: Иванов_{имя}">
           <span class="muted small">{имя}, {дата}, {номер}, {формат}</span>

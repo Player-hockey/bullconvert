@@ -29,6 +29,7 @@ async function htmlToOdt(html) {
     const st = tStyle(r);
     return st ? `<text:span text:style-name="${st}">${t}</text:span>` : t;
   };
+  const spans = (runs) => joinLinks(runs, span, (href, xml) => `<text:a xlink:type="simple" xlink:href="${escapeXml(href)}">${xml}</text:a>`);
   const pStyle = (b) => {
     const al = { center: 'C', right: 'R', justify: 'J' }[b.align] || '';
     const ind = b.indent >= 0 ? 'I' + Math.min(b.indent + 1, 6) : '';
@@ -38,7 +39,7 @@ async function htmlToOdt(html) {
   const para = (b) => {
     const runs = [...b.runs];
     while (runs.length && runs[runs.length - 1].br) runs.pop();
-    const body = runs.map(span).join('');
+    const body = spans(runs);
     let st = b.style ? 'Heading_20_' + b.style.slice(-1) : pStyle(b);
     if (pageBreakNext) { st = 'Break'; pageBreakNext = false; }
     if (b.style) return `<text:h text:style-name="${st}" text:outline-level="${b.style.slice(-1)}">${body}</text:h>`;
@@ -68,7 +69,7 @@ async function htmlToOdt(html) {
       const paras = [[]];
       for (const r of c.runs) { if (r.br) paras.push([]); else paras[paras.length - 1].push(c.th && !r.img ? { ...r, b: true } : r); }
       const st = c.th ? 'PC' : pStyle({ align: c.align });
-      const ps = paras.filter((p, i) => p.length || i === 0).map((p) => `<text:p text:style-name="${st}">${p.map(span).join('')}</text:p>`).join('');
+      const ps = paras.filter((p, i) => p.length || i === 0).map((p) => `<text:p text:style-name="${st}">${spans(p)}</text:p>`).join('');
       const sp = (c.colspan > 1 ? ` table:number-columns-spanned="${c.colspan}"` : '') + (c.rowspan > 1 ? ` table:number-rows-spanned="${c.rowspan}"` : '');
       return `<table:table-cell table:style-name="Cell" office:value-type="string"${sp}>${ps}</table:table-cell>`;
     };
@@ -170,7 +171,7 @@ async function htmlToRtf(html) {
     while (runs.length && runs[runs.length - 1].br) runs.pop();
     const lvl = b.style ? +b.style.slice(-1) : 0;
     const pre = lvl ? `\\s${lvl}\\outlinelevel${lvl - 1}\\b\\fs${[0, 36, 30, 26][lvl]}\\sb240\\sa120\\keepn` : `\\fs24\\sa120`;
-    return `\\pard${inTable ? '\\intbl' : ''}\\plain${pre}${al(b.align)}${b.indent >= 0 ? `\\li${360 * (b.indent + 1)}` : ''} ${runs.map((r) => run(r, b)).join('')}${inTable ? '' : '\\par\n'}`;
+    return `\\pard${inTable ? '\\intbl' : ''}\\plain${pre}${al(b.align)}${b.indent >= 0 ? `\\li${360 * (b.indent + 1)}` : ''} ${joinLinks(runs, (r) => run(r, b), (href, t) => `{\\field{\\*\\fldinst HYPERLINK "${rtfEsc(href)}"}{\\fldrslt ${t}}}`)}${inTable ? '' : '\\par\n'}`;
   };
   const table = (rows) => {
     const grid = [];
