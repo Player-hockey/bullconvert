@@ -1,11 +1,11 @@
 // BullConvert service worker: приложение открывается без сети,
 // а библиотеки из vendor/ после первого использования берутся из кэша.
-const VERSION = 'bc-v45';
+const VERSION = 'bc-v46';
 const SHELL = `${VERSION}-shell`;
 // Библиотеки в vendor/ лежат по путям с номером версии — их кэш не сбрасывается при обновлении
 const LIBS = 'bc-vendor-1';
 const SHELL_FILES = [
-  './', 'index.html', 'app.js', 'style.css', 'manifest.webmanifest',
+  './', 'index.html', 'app.js', 'ui.js', 'style.css', 'manifest.webmanifest',
   'bullconvert.svg', 'bullconvert.ico', 'icon-192.png', 'icon-512.png', 'pdftools.js', 'extras.js', 'i18n.js', 'office.js', 'docx.js', 'formats.js', 'formats2.js', 'math.js', 'sign.js', 'officetools.js', 'officetools2.js', 'xlsx.js', 'scan.js', 'dxf.js', 'privacy.html', 'consent.html', 'site-config.js',
 ];
 

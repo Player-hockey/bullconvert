@@ -8,6 +8,18 @@
    ===================================================================== */
 
 const I18N_EN = {
+  // оформление
+  'Архив распакуется сам. Перетащите его в область загрузки и выберите формат для файлов внутри.': 'Archives are unpacked automatically. Drop one into the upload area and pick a format for the files inside.',
+  'Шрифты': 'Fonts', 'Архивы': 'Archives', 'Письма': 'E-mail', 'Субтитры': 'Subtitles', 'Контакты и календарь': 'Contacts & calendar',
+  'DOCX по ГОСТ': 'DOCX per GOST', 'PDF с поиском': 'Searchable PDF', 'Кадры JPG': 'JPG frames',
+  'Установить': 'Install', 'Устройства': 'Devices', 'Светлая или тёмная тема': 'Light or dark theme',
+  'Работает прямо на вашем устройстве': 'Runs right on your device', 'Любой файл —': 'Any file,', 'в нужном формате': 'in the format you need',
+  'Файл': 'File', 'Формат': 'Format', 'Результат': 'Result', 'Приватно': 'Private', 'Файлы не покидают устройство': 'Files never leave your device',
+  'Подготовить за один раз': 'One-time setup', 'Больше, чем конвертер': 'More than a converter', 'Правка PDF, Word, Excel и фото': 'Edit PDF, Word, Excel and photos',
+  'Из чего — во что': 'From — to', 'Найти формат, например heic': 'Find a format, e.g. heic', 'Найти формат': 'Find a format', 'Есть файл': 'I have',
+  'можно превратить в': 'converts to', 'Такого формата нет. Попробуйте другое название.': 'No such format. Try another name.',
+  'Нажмите на нужный формат и выберите файл.': 'Pick a target format, then choose your file.', 'Полный список возможностей': 'Full list of features',
+  'Документы и книги': 'Documents & books', 'Чертежи': 'Drawings',
   // шапка и общие
   'Инструменты': 'Tools', '🛠 Инструменты': '🛠 Tools', '🕘 История': '🕘 History', '⤓ Установить приложение': '⤓ Install app',
   'Сервер BullConvert выключен.': 'The BullConvert server is off.', 'Запустить сервер': 'Start the server',
@@ -116,6 +128,13 @@ const I18N_EN = {
   'Конвертация через Microsoft Word…': 'Converting with Microsoft Word…', 'Конвертация через Microsoft PowerPoint…': 'Converting with Microsoft PowerPoint…',
 };
 
+// те же надписи без значка в начале («✏ Редактировать текст» → «Редактировать текст»)
+for (const k of Object.keys(I18N_EN)) {
+  const bare = (t) => t.replace(/^[^\p{L}\p{N}#«“(,.]+/u, '');
+  const b = bare(k);
+  if (b && b !== k && !(b in I18N_EN)) I18N_EN[b] = bare(I18N_EN[k]);
+}
+
 // Шаблоны с числами и вставками
 const I18N_RULES = [
   [/^(\d+(?:[.,]\d+)?) (Б|КБ|МБ|ГБ)$/, (m, n, u) => `${n} ${{ 'Б': 'B', 'КБ': 'KB', 'МБ': 'MB', 'ГБ': 'GB' }[u]}`],
@@ -125,7 +144,7 @@ const I18N_RULES = [
   [/^Распознавание текста: страница (\d+) из (\d+)…$/, 'Recognizing text: page $1 of $2…'],
   [/^(\d+) стр\.$/, '$1 pages'], [/^(\d+) кадров$/, '$1 frames'], [/^(\d+) лист\(ов\)$/, '$1 sheet(s)'],
   [/^стр\. (\d+) из (\d+)$/, 'page $1 of $2'], [/^Итог: (\d+) × (\d+) px(.*)$/, 'Result: $1 × $2 px$3'],
-  [/^✂ Обрезка (.*)$/, '✂ Trim $1'], [/^Слайд (\d+) из (\d+)…$/, 'Slide $1 of $2…'], [/^Слайдов: (\d+)$/, 'Slides: $1'],
+  [/^✂ Обрезка (.*)$/, '✂ Trim $1'], [/^Обрезка (.*)$/, 'Trim $1'], [/^Переведено \((.*)\)$/, 'Translated ($1)'], [/^Слайд (\d+) из (\d+)…$/, 'Slide $1 of $2…'], [/^Слайдов: (\d+)$/, 'Slides: $1'],
   [/^Загрузка шрифта (\w+)…$/, 'Loading font $1…'], [/^Скачиваю шрифты документов: (\d+) из (\d+)…$/, 'Downloading document fonts: $1 of $2…'],
   [/^Надписи и рисунки поверх текста…$/, 'Placing text boxes and floating pictures…'],
   [/^ℹ Word не ответил — PDF собран в BullConvert$/, 'ℹ Word did not respond — PDF made by BullConvert'],

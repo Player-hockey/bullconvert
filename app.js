@@ -4558,7 +4558,7 @@ function refreshRow(item) {
   const sig = L.map((x) => x.join(':')).join('|');
   if (item.el.links.dataset.sig !== sig) {
     item.el.links.dataset.sig = sig;
-    item.el.links.innerHTML = L.map(([k, t]) => `<button class="link-btn" data-l="${k}">${t}</button>`).join('');
+    item.el.links.innerHTML = L.map(([k, t]) => `<button class="link-btn" data-l="${k}">${t.replace(/^[^\p{L}\p{N}#]+/u, '')}</button>`).join('');
   }
 
   if (item.ext === undefined) {
@@ -4835,7 +4835,7 @@ var convUI = (() => {
   const dlg = $('convDlg');
   if (!dlg) return { start() {}, track() {} };
   const S = { items: [], t0: 0, timer: 0, shownAt: 0, finishTimer: 0, last: null };
-  const CAT_COLOR = { image: 'var(--img)', data: 'var(--data)', doc: 'var(--doc)', media: 'var(--media)', font: 'var(--font)', cad: '#c2255c', archive: '#5f3dc4' };
+  const CAT_COLOR = { image: 'var(--img)', data: 'var(--data)', doc: 'var(--doc)', media: 'var(--media)', font: 'var(--font)', cad: 'var(--cad)', archive: 'var(--arch)' };
   const fmtT = (ms) => { const s = Math.floor(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
   const statusOf = (it) => (it.status === 'done' ? 'done' : it.status === 'error' ? 'error' : it.status === 'work' ? 'work' : 'wait');
 
