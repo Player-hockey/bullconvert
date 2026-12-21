@@ -154,7 +154,7 @@ async function sheetButton() {
     IE.sheet = quad || [{ x: m, y: m }, { x: f.width - m, y: m }, { x: f.width - m, y: f.height - m }, { x: m, y: f.height - m }];
     IE.crop = null; showCrop();
     showSheetCorners(IE.sheet);
-    btn.textContent = '✔ Выпрямить лист';
+    btn.textContent = 'Выпрямить лист';
     $('imgInfo').textContent = quad ? 'Лист найден — поправьте углы, если нужно, и нажмите «Выпрямить лист».' : 'Лист не найден автоматически — перетащите углы на края листа.';
     return;
   }
@@ -169,11 +169,11 @@ async function sheetButton() {
     showSheetCorners(null);
     drawImageEditor();
   } catch (e) { $('imgInfo').textContent = e.message; }
-  finally { btn.disabled = false; btn.textContent = '📐 Выровнять лист'; }
+  finally { btn.disabled = false; btn.textContent = 'Выровнять лист'; }
 }
 $('imgSheet').onclick = sheetButton;
 // при закрытии редактора или новом снимке — сбросить углы
-$('imgDlg').addEventListener('close', () => { IE.sheet = null; showSheetCorners(null); $('imgSheet').textContent = '📐 Выровнять лист'; });
+$('imgDlg').addEventListener('close', () => { IE.sheet = null; showSheetCorners(null); $('imgSheet').textContent = 'Выровнять лист'; });
 
 /* ---------------- «Скан документов»: несколько фото → один PDF ---------------- */
 

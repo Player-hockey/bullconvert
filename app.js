@@ -4542,7 +4542,7 @@ function refreshRow(item) {
   action.className = 'btn action';
   const size = formatSize(item.file.size);
   const kind = item.cat ? CATEGORIES[item.cat].label : '';
-  const detected = (item.detected ? ` · определён как ${item.ext.toUpperCase()}` : '') + (item.editedHtml != null ? ' · ✏ изменён' : '');
+  const detected = (item.detected ? ` · определён как ${item.ext.toUpperCase()}` : '') + (item.editedHtml != null ? ' · изменён' : '');
 
   // быстрые действия: редактирование документа и инструменты PDF
   const L = [];
@@ -4849,6 +4849,7 @@ var convUI = (() => {
     clearTimeout(S.finishTimer);
     $('convStage').dataset.state = 'work';
     if (!dlg.open) dlg.showModal();
+    if (!running && typeof bullRun !== 'undefined' && bullRun) bullRun.start();
     clearInterval(S.timer);
     S.timer = setInterval(render, 250);
     render();
@@ -4866,10 +4867,10 @@ var convUI = (() => {
     const cur = its.find((i) => i.status === 'work') || S.last || its.find((i) => i.status === 'idle') || its[total - 1];
     if (cur && cur.status === 'work') S.last = cur;
     const stage = $('convStage');
-    // анимация «работы» показывается хотя бы полсекунды, даже если результат был готов заранее
-    const minShow = performance.now() - S.shownAt < 650;
+    // бык успевает пробежать, даже если результат был готов сразу
+    const minShow = performance.now() - S.shownAt < 1100;
     const state = finished && !minShow ? (errs === total ? 'error' : 'done') : 'work';
-    if (finished && minShow) { clearTimeout(S.finishTimer); S.finishTimer = setTimeout(render, 680 - (performance.now() - S.shownAt)); }
+    if (finished && minShow) { clearTimeout(S.finishTimer); S.finishTimer = setTimeout(render, 1130 - (performance.now() - S.shownAt)); }
     stage.dataset.state = state;
     if (cur) {
       $('convFrom').textContent = (cur.ext || '?').toUpperCase().slice(0, 5);
@@ -4882,6 +4883,7 @@ var convUI = (() => {
     const indet = state === 'work' && total === 1 && p == null;
     stage.toggleAttribute('data-indet', indet);
     $('convFill').style.height = state === 'work' ? Math.round((total > 1 ? frac : (p || 0)) * 100) + '%' : '';
+    if (typeof bullRun !== 'undefined' && bullRun) bullRun.set(state, indet ? null : frac);
     const bar = $('convBar');
     bar.classList.toggle('indet', indet);
     bar.classList.toggle('done', state !== 'work');
@@ -4915,7 +4917,7 @@ var convUI = (() => {
     const main = $('convMain');
     const okCount = done;
     main.hidden = state === 'work' || !okCount;
-    main.textContent = okCount > 1 ? '⤓ Скачать всё (ZIP)' : '⤓ Скачать';
+    main.textContent = okCount > 1 ? 'Скачать всё (ZIP)' : 'Скачать';
     $('convHide').textContent = state === 'work' ? 'Свернуть' : 'Закрыть';
     if (state !== 'work') { clearInterval(S.timer); if (!main.hidden) main.focus(); }
   }
@@ -4927,7 +4929,7 @@ var convUI = (() => {
     else if (ok.length > 1) $('zipAll').click();
     dlg.close();
   };
-  dlg.addEventListener('close', () => { if (!S.items.some((i) => i.status === 'work')) clearInterval(S.timer); });
+  dlg.addEventListener('close', () => { if (typeof bullRun !== 'undefined' && bullRun) bullRun.stop(); if (!S.items.some((i) => i.status === 'work')) clearInterval(S.timer); });
   return { start, track };
 })();
 
@@ -5079,7 +5081,7 @@ $('devicesBtn').onclick = async () => {
 
   if (!st) {
     // публичный сайт (GitHub Pages): сервера BullConvert нет, всё работает на самом устройстве
-    $('devicesBody').innerHTML = `<p>✅ Этот сайт работает прямо на вашем устройстве — файлы никуда не загружаются.</p>
+    $('devicesBody').innerHTML = `<p>Этот сайт работает прямо на вашем устройстве — файлы никуда не загружаются.</p>
       <p class="muted">Установите его как приложение и нажмите в «Настройках» «Подготовить к работе без интернета» — дальше конвертер работает даже в самолёте.</p>
       <h3>Значок на экран</h3>${installHelpHtml()}
       <h3>Поделиться</h3><div class="qr-list"><div class="qr-card">${await qrSvg(location.origin + location.pathname)}<a href="${escapeHtml(location.origin + location.pathname)}">${escapeHtml(location.origin + location.pathname)}</a></div></div>`;
@@ -5087,7 +5089,7 @@ $('devicesBtn').onclick = async () => {
   }
   if (!onThisPC) {
     const how = location.protocol === 'https:' ? 'через интернет (защищённое соединение)' : 'по домашней сети';
-    $('devicesBody').innerHTML = `<p>✅ Вы подключены к компьютеру с BullConvert ${how}.</p>
+    $('devicesBody').innerHTML = `<p>Вы подключены к компьютеру с BullConvert ${how}.</p>
       <p class="muted">Фото, документы, книги и таблицы конвертируются прямо на этом устройстве.</p>
       <h3>Значок на экран</h3>${installHelpHtml()}`;
     return;
@@ -5207,7 +5209,7 @@ async function pollAdmin() {
     const n = (t.local || 0) + (t.site || 0);
     b.hidden = false;
     b.classList.add('visitors');
-    b.textContent = `👁 ${n}`;
+    b.innerHTML = `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></svg>${n}`;
     $('adminBtn').title = `Посетителей сегодня: ${n}` + (t.site == null ? ' (только домашняя сеть — подключите ключ GoatCounter, чтобы видеть публичный сайт)' : ` — сайт ${t.site}, домашняя сеть ${t.local || 0}`);
   } catch { /* сервер недоступен */ }
 }

@@ -380,7 +380,7 @@ async function renderHistory() {
   box.innerHTML = '<ul class="hist">' + all.map((h) => `<li>
       <div class="h-info"><b>${escapeHtml(h.name)}</b><span class="muted">${formatSize(h.size)} · ${new Date(h.date).toLocaleString()}</span></div>
       <div class="h-btns"><button class="btn sm ok" data-h="dl" data-id="${h.id}">Скачать</button>
-      ${share ? `<button class="btn sm" data-h="share" data-id="${h.id}">📤</button>` : ''}
+      ${share ? `<button class="btn sm" data-h="share" data-id="${h.id}">Поделиться</button>` : ''}
       <button class="btn sm ghost" data-h="del" data-id="${h.id}" title="Удалить">✕</button></div></li>`).join('') + '</ul>';
   box.querySelectorAll('button[data-h]').forEach((b) => b.onclick = async () => {
     const h = all.find((x) => x.id === +b.dataset.id);

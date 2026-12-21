@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>BullConvert — конвертер файлов</title>
-  <link rel="icon" href="bullconvert.svg" type="image/svg+xml">
-  <link rel="icon" href="bullconvert.ico" sizes="any">
-  <link rel="apple-touch-icon" href="apple-touch-icon.png">
-  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="bullconvert.svg?v=47" type="image/svg+xml">
+  <link rel="icon" href="bullconvert.ico?v=47" sizes="any">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=47">
+  <link rel="manifest" href="manifest.webmanifest?v=47">
   <meta name="theme-color" content="#f4f6f0">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -19,7 +19,7 @@
 <body>
   <div class="topbar">
     <div class="topbar-in">
-      <a class="brand" href="./" aria-label="BullConvert"><img src="bullconvert.svg" alt="" width="38" height="38"><span class="notranslate">Bull<span class="accent">Convert</span></span></a>
+      <a class="brand" href="./" aria-label="BullConvert"><img src="bullconvert.svg?v=47" alt="" width="38" height="38"><span class="notranslate">Bull<span class="accent">Convert</span></span></a>
       <nav class="top-actions">
         <button id="toolsBtn" class="navbtn" title="Инструменты" aria-label="Инструменты"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h9m4 0h3M4 17h3m4 0h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg><span>Инструменты</span></button>
         <button id="historyBtn" class="navbtn" title="История" aria-label="История"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg><span>История</span></button>
@@ -179,8 +179,8 @@
   <!-- Окно конвертации: анимация «файл → файл», общий ход, список файлов, скачивание -->
   <dialog id="convDlg" class="dlg conv-dlg" aria-live="polite">
     <div class="conv-stage" id="convStage" data-state="work">
+      <canvas id="bullCanvas" aria-hidden="true"></canvas>
       <div class="conv-file conv-from"><span class="conv-fold"></span><b id="convFrom">DOCX</b></div>
-      <div class="conv-track" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
       <div class="conv-file conv-to">
         <span class="conv-fold"></span>
         <span class="conv-fill" id="convFill"></span>
@@ -234,7 +234,7 @@
 
   <dialog id="editDlg" class="dlg edit-dlg">
     <form method="dialog" class="dlg-close"><button class="remove" aria-label="Закрыть">×</button></form>
-    <h2>✏ <span id="editTitle"></span></h2>
+    <h2><span id="editTitle"></span></h2>
     <div class="edit-bar">
       <button class="btn sm" data-cmd="bold"><b>Ж</b></button>
       <button class="btn sm" data-cmd="italic"><i>К</i></button>
@@ -257,16 +257,16 @@
 
   <dialog id="imgDlg" class="dlg img-dlg">
     <form method="dialog" class="dlg-close"><button class="remove" aria-label="Закрыть">×</button></form>
-    <h2>✂ <span id="imgTitle"></span></h2>
+    <h2><span id="imgTitle"></span></h2>
     <div class="edit-bar">
-      <button class="btn sm" id="imgRotL" title="Повернуть влево">⟲</button>
-      <button class="btn sm" id="imgRotR" title="Повернуть вправо">⟳</button>
-      <button class="btn sm" id="imgFlip" title="Отразить">⇋</button>
+      <button class="btn sm" id="imgRotL" title="Повернуть влево" aria-label="Повернуть влево"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5v5h5"/><path d="M4.5 10a8 8 0 1 1-.5 4"/></svg></button>
+      <button class="btn sm" id="imgRotR" title="Повернуть вправо" aria-label="Повернуть вправо"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 5v5h-5"/><path d="M19.5 10a8 8 0 1 0 .5 4"/></svg></button>
+      <button class="btn sm" id="imgFlip" title="Отразить" aria-label="Отразить"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18M8 8l-5 8h5zM16 8l5 8h-5z"/></svg></button>
       <button class="btn sm" id="imgCropReset">Сбросить обрезку</button>
-      <button class="btn sm" id="imgBg">✨ Убрать фон</button>
-      <button class="btn sm" id="imgSheet" title="Найти лист на фото и выпрямить перспективу">📐 Выровнять лист</button>
-      <button class="btn sm" id="imgScan" title="Фото листа бумаги → чистый чёрно-белый скан: убираются тени и неровный свет">📄 Скан документа</button>
-      <button class="btn sm" id="imgLight" title="Убрать тени и выровнять освещение, сохранив цвета">☀ Выровнять свет</button>
+      <button class="btn sm" id="imgBg">Убрать фон</button>
+      <button class="btn sm" id="imgSheet" title="Найти лист на фото и выпрямить перспективу">Выровнять лист</button>
+      <button class="btn sm" id="imgScan" title="Фото листа бумаги → чистый чёрно-белый скан: убираются тени и неровный свет">Скан документа</button>
+      <button class="btn sm" id="imgLight" title="Убрать тени и выровнять освещение, сохранив цвета">Выровнять свет</button>
       <label class="mini">Ширина, px <input type="number" id="imgW" min="16" placeholder="авто"></label>
       <label class="mini">Не больше, КБ <input type="number" id="imgKB" min="10" placeholder="любой"></label>
     </div>
@@ -281,13 +281,13 @@
 
   <dialog id="mediaDlg" class="dlg">
     <form method="dialog" class="dlg-close"><button class="remove" aria-label="Закрыть">×</button></form>
-    <h2>✂ <span id="mediaTitle"></span></h2>
+    <h2><span id="mediaTitle"></span></h2>
     <div id="mediaPlayer" class="media-player"></div>
     <div class="trim-row">
       <label class="mini">Начало <input id="trimStart" placeholder="0:00"></label>
-      <button class="btn sm" id="trimSetStart">⇤ текущий момент</button>
+      <button class="btn sm" id="trimSetStart">текущий момент</button>
       <label class="mini">Конец <input id="trimEnd" placeholder="до конца"></label>
-      <button class="btn sm" id="trimSetEnd">текущий момент ⇥</button>
+      <button class="btn sm" id="trimSetEnd">текущий момент</button>
     </div>
     <p class="muted small">Время в формате мин:сек, например 1:25 или 0:07.5. Обрезка применится при конвертации (MP3, WAV, MP4, WEBM, GIF, кадры).</p>
     <div class="tool-actions">
@@ -307,6 +307,7 @@
 
   <script src="site-config.js"></script>
   <script src="i18n.js"></script>
+  <script src="bull.js"></script>
   <script src="app.js"></script>
   <script src="office.js"></script>
   <script src="docx.js"></script>

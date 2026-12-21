@@ -415,11 +415,11 @@ function renderViewerTab(kind) {
     return;
   }
   const tools = kind === 'edit'
-    ? `<span class="seg"><button class="btn sm tool-t active" data-tool="move" title="Двигать объекты">✋</button>
+    ? `<span class="seg"><button class="btn sm tool-t active" data-tool="move" title="Двигать объекты" aria-label="Двигать объекты"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18M3 12h18M9.5 5.5 12 3l2.5 2.5M9.5 18.5 12 21l2.5-2.5M5.5 9.5 3 12l2.5 2.5M18.5 9.5 21 12l-2.5 2.5"/></svg></button>
          <button class="btn sm tool-t" data-tool="text">T Текст</button>
-         <button class="btn sm tool-t" data-tool="image">🖼 Картинка / подпись</button>
-         <button class="btn sm" id="sigDraw" title="Нарисовать подпись мышью или пальцем">✍ Нарисовать подпись</button>
-         <button class="btn sm tool-t" data-tool="hl">🖍 Маркер</button></span>
+         <button class="btn sm tool-t" data-tool="image">Картинка / подпись</button>
+         <button class="btn sm" id="sigDraw" title="Нарисовать подпись мышью или пальцем">Нарисовать подпись</button>
+         <button class="btn sm tool-t" data-tool="hl">Маркер</button></span>
        <label class="mini">Размер <input type="number" id="tSize" min="6" max="96" value="14"></label>
        <label class="mini">Цвет <input type="color" id="tColor" value="#1b1f24"></label>
        <input type="file" id="imgPick" accept="image/*,.heic,.heif" hidden>`

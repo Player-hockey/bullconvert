@@ -9,6 +9,8 @@
 
 const I18N_EN = {
   // оформление
+  // окно конвертации и кнопки-значки
+  'Подготовка…': 'Preparing…', 'Свернуть': 'Minimize', 'Готово!': 'Done!', 'Не получилось': 'It didn’t work', 'Готово, но не всё': 'Done, but not everything', 'Все файлы сконвертированы': 'All files converted', 'ошибка': 'error', 'изменён': 'edited', 'Картинка / подпись': 'Picture / signature', 'Маркер': 'Highlighter', 'Двигать объекты': 'Move objects', 'Повернуть влево': 'Rotate left', 'Повернуть вправо': 'Rotate right', 'Отразить': 'Flip',
   'Архив распакуется сам. Перетащите его в область загрузки и выберите формат для файлов внутри.': 'Archives are unpacked automatically. Drop one into the upload area and pick a format for the files inside.',
   'Шрифты': 'Fonts', 'Архивы': 'Archives', 'Письма': 'E-mail', 'Субтитры': 'Subtitles', 'Контакты и календарь': 'Contacts & calendar',
   'DOCX по ГОСТ': 'DOCX per GOST', 'PDF с поиском': 'Searchable PDF', 'Кадры JPG': 'JPG frames',
@@ -138,6 +140,8 @@ for (const k of Object.keys(I18N_EN)) {
 // Шаблоны с числами и вставками
 const I18N_RULES = [
   [/^(\d+(?:[.,]\d+)?) (Б|КБ|МБ|ГБ)$/, (m, n, u) => `${n} ${{ 'Б': 'B', 'КБ': 'KB', 'МБ': 'MB', 'ГБ': 'GB' }[u]}`],
+  [/^Конвертация (\d+) из (\d+)$/, 'Converting $1 of $2'], [/^Готово (\d+) из (\d+)$/, 'Done $1 of $2'], [/^ошибок (\d+)$/, 'errors: $1'],
+  [/^Ошибок: (\d+) — подробности в списке$/, 'Errors: $1 — see the list for details'], [/^1 файл$/, '1 file'], [/^(\d+) файл(?:а|ов)?$/, '$1 files'],
   [/^Файлов: (\d+)$/, 'Files: $1'], [/^готово: (\d+)$/, 'done: $1'],
   [/^Ошибка: (.*)$/, 'Error: $1'], [/^определён как (\S+)$/, 'detected as $1'],
   [/^Страница (\d+) из (\d+)…$/, 'Page $1 of $2…'], [/^Кадр (\d+) из (\d+)…$/, 'Frame $1 of $2…'],

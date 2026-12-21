@@ -11,7 +11,7 @@ function drawSignature() {
     const box = document.createElement('div');
     box.className = 'sig-overlay';
     box.innerHTML = `<div class="sig-box">
-      <b>✍ Подпись</b><span class="muted small"> — нарисуйте мышью или пальцем</span>
+      <b>Подпись</b><span class="muted small"> — нарисуйте мышью или пальцем</span>
       <canvas class="sig-pad" width="900" height="300"></canvas>
       <div class="tool-actions">
         <label class="mini">Цвет <input type="color" class="sig-color" value="#1a2a8a"></label>

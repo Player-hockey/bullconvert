@@ -376,14 +376,6 @@ main a:not(.btn) { color: var(--accent); }
 .conv-stage[data-indet] .conv-fill { height: 55%; animation: convWave 1.6s ease-in-out infinite; }
 @keyframes convWave { 0%, 100% { height: 30%; } 50% { height: 70%; } }
 
-/* поток частиц между файлами */
-.conv-track { position: relative; width: 92px; height: 14px; }
-.conv-track i { position: absolute; top: 4px; left: 0; width: 7px; height: 7px; border-radius: 50%;
-  background: linear-gradient(90deg, var(--c-from), var(--c-to)); opacity: 0; animation: convFlow 1.5s linear infinite; }
-.conv-track i:nth-child(2) { animation-delay: .3s; } .conv-track i:nth-child(3) { animation-delay: .6s; }
-.conv-track i:nth-child(4) { animation-delay: .9s; } .conv-track i:nth-child(5) { animation-delay: 1.2s; }
-@keyframes convFlow { 0% { transform: translateX(0) scale(.6); opacity: 0; } 15% { opacity: 1; } 85% { opacity: 1; } 100% { transform: translateX(86px) scale(1); opacity: 0; } }
-
 /* галочка / крестик */
 .conv-check, .conv-cross { position: absolute; inset: 0; margin: auto; width: 46px; height: 46px; z-index: 4; fill: none; stroke-width: 5; stroke-linecap: round; stroke-linejoin: round; opacity: 0; }
 .conv-check { stroke: var(--ok); } .conv-cross { stroke: var(--err); }
@@ -396,8 +388,7 @@ main a:not(.btn) { color: var(--accent); }
 .conv-stage[data-state="done"] .conv-to { border-color: var(--ok); --c-to: var(--ok); }
 .conv-stage[data-state="error"] .conv-to { border-color: var(--err); --c-to: var(--err); animation: convShake .45s; }
 .conv-stage[data-state="done"] .conv-fill { height: 100%; animation: none; }
-.conv-stage:not([data-state="work"]) .conv-track i, .conv-stage:not([data-state="work"]) .conv-from { animation: none; opacity: .35; }
-.conv-stage:not([data-state="work"]) .conv-track i { opacity: 0; }
+.conv-stage:not([data-state="work"]) .conv-from { animation: none; opacity: .55; }
 @keyframes convPop { 0% { transform: scale(.9); } 60% { transform: scale(1.1); } 100% { transform: scale(1); } }
 @keyframes convShake { 0%, 100% { transform: none; } 25% { transform: translateX(-5px); } 75% { transform: translateX(5px); } }
 
@@ -428,7 +419,7 @@ main a:not(.btn) { color: var(--accent); }
 
 .conv-actions { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
 .conv-actions .btn { min-width: 130px; }
-@media (max-width: 420px) { .conv-actions .btn { flex: 1; min-width: 0; } .conv-track { width: 64px; } @keyframes convFlow { 0% { transform: translateX(0) scale(.6); opacity: 0; } 15% { opacity: 1; } 85% { opacity: 1; } 100% { transform: translateX(58px) scale(1); opacity: 0; } } }
+@media (max-width: 420px) { .conv-actions .btn { flex: 1; min-width: 0; } }
 
 /* ===================== Инструменты: Word, Excel, PowerPoint ===================== */
 .tool-groups { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 36px 8px 0; }
@@ -618,6 +609,25 @@ details[open] > .settings-grid, details[open] > .formats-grid { animation: rowIn
 .tool-drop { border-width: 1.5px; border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); background: color-mix(in srgb, var(--accent-soft) 42%, var(--card)); }
 .hist li { transition: border-color .15s; }
 .hist li:hover { border-color: var(--accent); }
+/* сцена с бегущим быком (bull.js) */
+.conv-dlg { width: min(540px, calc(100vw - 24px)); padding: 18px 18px 20px; }
+.conv-stage { position: relative; display: block; height: 196px; padding: 0; border-radius: 16px; overflow: hidden; background: var(--accent-soft); }
+#bullCanvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.conv-stage .conv-file { position: absolute; top: 24px; width: 58px; height: 74px; border-radius: 9px 16px 9px 9px; }
+.conv-stage .conv-from { left: 16px; }
+.conv-stage .conv-to { right: 16px; }
+.conv-stage .conv-file b { font-size: 12px; padding: 1px 4px; }
+.conv-stage .conv-fold { background: var(--file, var(--c-from)); clip-path: polygon(0 0, 100% 100%, 0 100%); }
+.conv-stage .conv-to .conv-fold { --file: var(--c-to); }
+@media (max-width: 480px) {
+  .conv-stage { height: 172px; }
+  .conv-stage .conv-file { top: 16px; width: 48px; height: 62px; }
+  .conv-stage .conv-from { left: 11px; }
+  .conv-stage .conv-to { right: 11px; }
+  .conv-stage .conv-file b { font-size: 10.5px; padding: 1px 3px; }
+}
+.count-badge .ic { width: 13px; height: 13px; margin-right: 3px; vertical-align: -2px; stroke-width: 2.4; }
+.btn .ic { width: 17px; height: 17px; vertical-align: -3px; }
 /* готово: спокойная волна от файла */
 .conv-to::after { content: none; }
 .conv-stage[data-state="done"] .conv-to { overflow: visible; }
