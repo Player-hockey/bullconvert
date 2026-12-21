@@ -347,13 +347,24 @@ function parseAss(text) {
 
 /* ---------------------------- Архивы TAR, GZ, TGZ в браузере ---------------------------- */
 
-async function gunzip(blob) {
+async function gunzip(blob, budget) {
   if (typeof DecompressionStream !== 'function') throw new Error('Браузер не умеет распаковывать GZ — обновите его.');
-  try { return new Uint8Array(await new Response(blob.stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()); }
-  catch { throw new Error('Архив GZ повреждён.'); }
+  const reader = blob.stream().pipeThrough(new DecompressionStream('gzip')).getReader(), parts = [];
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      takeBytes(budget, value.length);
+      parts.push(value);
+    }
+  } catch (e) {
+    reader.cancel().catch(() => {});
+    throw e instanceof TooBigError ? e : new Error('Архив GZ повреждён.');
+  }
+  return new Uint8Array(await new Blob(parts).arrayBuffer());
 }
 
-function untar(u8) {
+function untar(u8, budget) {
   const out = [];
   const str = (o, n) => { let e = o; while (e < o + n && u8[e]) e++; return new TextDecoder('utf-8').decode(u8.subarray(o, e)); };
   let o = 0, longName = null;
@@ -368,21 +379,21 @@ function untar(u8) {
     else if (type === '0' || type === '7') {
       const full = (longName || name).replace(/^\.\//, '');
       longName = null;
-      if (full && !/(^|\/)(__MACOSX|\.DS_Store)/.test(full)) out.push({ file: new File([data.slice()], full.split('/').pop()), path: dirOf(full) });
+      if (full && !/(^|\/)(__MACOSX|\.DS_Store)/.test(full)) takeFile(budget), out.push({ file: new File([data.slice()], full.split('/').pop()), path: dirOf(full) });
     } else if (type !== 'x' && type !== 'g') longName = null;
     o += 512 + Math.ceil(size / 512) * 512;
   }
   return out;
 }
 
-async function extractTarGz(file, ext) {
+async function extractTarGz(file, ext, budget) {
   let u8 = new Uint8Array(await file.arrayBuffer());
-  if (u8[0] === 0x1f && u8[1] === 0x8b) u8 = await gunzip(file);
+  if (u8[0] === 0x1f && u8[1] === 0x8b) u8 = await gunzip(file, budget);
   else if (ext === 'gz' || ext === 'tgz') throw new Error('Архив GZ повреждён (нет подписи gzip).');
   const isTar = u8.length > 262 && String.fromCharCode(...u8.subarray(257, 262)) === 'ustar';
   // внутри .gz может быть не архив, а один сжатый файл
   if (!isTar && ext !== 'tar') return [{ file: new File([u8], baseOf(file.name) || 'файл'), path: '' }];
-  return untar(u8);
+  return untar(u8, budget);
 }
 
 /* ---------------------------- Шрифты TTF/OTF ↔ WOFF ---------------------------- */

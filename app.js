@@ -55,7 +55,7 @@ function loadLib(name) {
     libPromises[name] = (deps.length ? Promise.all(deps.map(loadLib)) : Promise.resolve()).then(() => new Promise((resolve, reject) => {
       const s = document.createElement('script');
       s.src = CDN[name];
-      s.onload = resolve;
+      s.onload = () => { if (name === 'jszip') guardJSZip(window.JSZip); resolve(); };
       s.onerror = () => {
         delete libPromises[name];
         s.remove();
@@ -3102,6 +3102,7 @@ function textToHtml(text) {
 
 /** Документ → HTML. Содержимое чужое, поэтому наружу выходит только очищенным (clean.js) */
 async function docToHtml(file, ext, onProgress, onStatus) {
+  await guardZipFile(file);
   return cleanHtml(await docToRawHtml(file, ext, onProgress, onStatus));
 }
 
@@ -4051,6 +4052,8 @@ const SERVER_ERRORS = {
   EXPORT_FAILED: 'КОМПАС не смог сохранить файл в выбранный формат.',
   UNSUPPORTED: 'Для этого типа документа КОМПАС такое преобразование не поддерживает.',
   ARCHIVE_FAILED: 'Не удалось распаковать архив (повреждён или формат не поддерживается).',
+  ARCHIVE_NO_SPACE: 'На диске компьютера мало свободного места для распаковки архива.',
+  ARCHIVE_TOO_BIG: 'Архив слишком большой: распакуйте его на компьютере и добавьте нужные файлы. Если сам архив маленький, это может быть ловушка.',
   ARCHIVE_ENCRYPTED: 'Архив защищён паролем — распаковать нельзя.',
   ADMIN_ONLY: 'Сервер не принял запрос. Обновите страницу (F5) и повторите.',
   BAD_PARAMS: 'Неверный запрос к серверу.',
@@ -4275,7 +4278,7 @@ async function convertCad(item, onStatus, targetOverride) {
 /* ============================ АРХИВЫ ============================ */
 
 /** Распаковка: ZIP — в браузере, остальное — встроенным tar Windows через сервер. Возвращает [{file, path}]. */
-async function extractArchive(file, ext) {
+async function extractArchive(file, ext, budget = zipBudget(file.size, true)) {
   await loadLib('jszip');
   let zip;
   // имена в старых ZIP из Windows записаны в DOS-кодировке (CP866), в новых — в UTF-8
@@ -4284,13 +4287,14 @@ async function extractArchive(file, ext) {
     catch { return new TextDecoder('ibm866').decode(bytes); }
   };
   // TAR, GZ, TGZ распаковываются прямо в браузере
-  if (['tar', 'gz', 'tgz'].includes(ext)) return extractTarGz(file, ext);
+  if (['tar', 'gz', 'tgz'].includes(ext)) return extractTarGz(file, ext, budget);
   const data = ext === 'zip' ? file : (await serverPost(`/api/extract?from=${encodeURIComponent(ext)}`, file)).data;
-  zip = await JSZip.loadAsync(data, { decodeFileName });
+  zip = await JSZip.loadAsync(data, { decodeFileName, budget });
   const out = [];
   for (const entry of Object.values(zip.files)) {
     const entryName = entry.name.replace(/\\/g, '/');
     if (entry.dir || /(^|\/)(__MACOSX|\.DS_Store|Thumbs\.db)/.test(entryName)) continue;
+    takeFile(budget);
     const blob = await entry.async('blob');
     const name = entryName.split('/').pop();
     out.push({ file: new File([blob], name, { lastModified: entry.date ? entry.date.getTime() : Date.now() }), path: dirOf(entryName) });
@@ -4306,13 +4310,13 @@ const $ = (id) => document.getElementById(id);
 const list = $('list');
 
 /** entries: File[] или [{file, path}] */
-async function addFiles(entries, parentPath = '', depth = 0) {
+async function addFiles(entries, parentPath = '', depth = 0, budget = undefined) {
   for (const e of entries) {
     const file = e instanceof File ? e : e.file;
     let path = e instanceof File ? (e.webkitRelativePath ? dirOf(e.webkitRelativePath) : '') : (e.path || '');
     if (parentPath) path = path ? `${parentPath}/${path}` : parentPath;
 
-    const item = { id: ++uid, file, path, depth, status: 'idle', result: null };
+    const item = { id: ++uid, file, path, depth, budget, status: 'idle', result: null };
     items.push(item);
     list.appendChild(buildRow(item));
     await identify(item);
@@ -4443,11 +4447,12 @@ async function unpack(item) {
   refreshRow(item);
   setProgress(item, null);
   try {
-    const entries = await extractArchive(item.file, canon(item.ext));
+    const budget = item.budget || zipBudget(item.file.size, true); // один на все вложенные архивы
+    const entries = await extractArchive(item.file, canon(item.ext), budget);
     if (!entries.length) throw new Error('Архив пуст.');
     removeItem(item, true);
     const base = item.path ? `${item.path}/${item.outBase}` : item.outBase;
-    await addFiles(entries, base, item.depth + 1);
+    await addFiles(entries, base, item.depth + 1, budget);
   } catch (e) {
     console.error(e);
     item.status = 'error';
@@ -4635,6 +4640,7 @@ async function convertFileToRaw(file, target, onStatus = () => {}) {
     throw new Error(`«${file.name}»: этот файл нельзя перевести в ${target.toUpperCase()}.`);
   }
   item.target = target;
+  await guardZipFile(file);
   const opts = getOptions(), onProgress = () => {};
   let res;
   if (target === 'spdf') res = await searchablePdf(file, canon(item.ext), onProgress, onStatus);
@@ -4653,6 +4659,7 @@ async function convertFileToRaw(file, target, onStatus = () => {}) {
 /** Сама конвертация одного файла из списка (без отображения) */
 async function runConversion(item, opts, onProgress, onStatus) {
   const { file, ext, target } = item;
+  await guardZipFile(file);
   if (target === 'spdf') {
     const src = item.editedImage ? new File([item.editedImage], item.outBase + '.png', { type: 'image/png' }) : file;
     return searchablePdf(src, item.editedImage ? 'png' : canon(ext), onProgress, onStatus);

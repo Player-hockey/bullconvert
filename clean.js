@@ -93,3 +93,69 @@ function cleanHtml(html) {
   walk(doc.body);
   return doc.body.innerHTML;
 }
+
+/* ---------------------------------------------------------------------
+   Архивы-«бомбы»: крошечный файл, который распаковывается в десятки гигабайт.
+   Считаем то, что распаковалось на самом деле, и останавливаемся на пределе.
+   --------------------------------------------------------------------- */
+
+const MB = 1024 * 1024;
+const SMALL_DEVICE = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
+// архив: 2 ГБ и 10 000 файлов (телефон — 500 МБ); документ: 1 ГБ (телефон — 300 МБ).
+// Большой честный архив проходит: можно втрое больше размера самого файла.
+const ZIP_LIMITS = { archive: (SMALL_DEVICE ? 500 : 2048) * MB, doc: (SMALL_DEVICE ? 300 : 1024) * MB, files: 10000 };
+
+class TooBigError extends Error {}
+const tooBig = (budget) => new TooBigError(budget.files === Infinity
+  ? 'Файл внутри слишком большой: после распаковки он займёт всю память. Возможно, это файл-ловушка.'
+  : 'Архив слишком большой: распакуйте его на компьютере и добавьте нужные файлы. Если сам архив маленький, это может быть ловушка.');
+
+/** Запас на распаковку. Для вложенных архивов передаётся один и тот же */
+const zipBudget = (size, archive) => ({ left: Math.max(archive ? ZIP_LIMITS.archive : ZIP_LIMITS.doc, size * 3), files: archive ? ZIP_LIMITS.files : Infinity });
+function takeBytes(budget, n) { budget.left -= n; if (budget.left < 0) throw tooBig(budget); }
+function takeFile(budget) { if (--budget.files < 0) throw tooBig(budget); }
+
+/** JSZip: каждое чтение из загруженного ZIP идёт под счётчиком (options.budget — общий запас) */
+function guardJSZip(JSZip) {
+  const load = JSZip.prototype.loadAsync;
+  JSZip.prototype.loadAsync = async function (data, options) {
+    const zip = await load.call(this, data, options);
+    const budget = (options && options.budget) || zipBudget(data.size ?? data.byteLength ?? data.length ?? 0, false);
+    for (const entry of Object.values(zip.files)) {
+      if (entry.dir) continue;
+      let counted = 0; // повторное чтение той же записи второй раз не считаем
+      entry.async = (type, onUpdate) => new Promise((resolve, reject) => {
+        const stream = entry.internalStream(type);
+        let seen = 0;
+        stream.on('data', (chunk) => {
+          seen += chunk.length;
+          if (seen <= counted) return;
+          const add = seen - counted; counted = seen;
+          try { takeBytes(budget, add); } catch (e) { stream.pause(); reject(e); }
+        });
+        stream.accumulate(onUpdate).then(resolve, reject);
+      });
+    }
+    return zip;
+  };
+}
+
+/** Размер содержимого ZIP по его оглавлению (для библиотек, которые распаковывают файл сами). Не ZIP — 0 */
+async function zipDeclaredSize(file) {
+  if (file.size < 22) return 0;
+  const sig = new Uint8Array(await file.slice(0, 2).arrayBuffer());
+  if (sig[0] !== 0x50 || sig[1] !== 0x4b) return 0;
+  const tail = new DataView(await file.slice(Math.max(0, file.size - 65557)).arrayBuffer());
+  let e = tail.byteLength - 22;
+  while (e >= 0 && tail.getUint32(e, true) !== 0x06054b50) e--;
+  if (e < 0) return 0;
+  const size = tail.getUint32(e + 12, true), start = tail.getUint32(e + 16, true);
+  const dir = new DataView(await file.slice(start, start + size).arrayBuffer());
+  let total = 0;
+  for (let o = 0; o + 46 <= dir.byteLength && dir.getUint32(o, true) === 0x02014b50;) {
+    total += dir.getUint32(o + 24, true);
+    o += 46 + dir.getUint16(o + 28, true) + dir.getUint16(o + 30, true) + dir.getUint16(o + 32, true);
+  }
+  return total;
+}
+async function guardZipFile(file) { takeBytes(zipBudget(file.size, false), await zipDeclaredSize(file)); }
