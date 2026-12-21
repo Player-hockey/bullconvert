@@ -322,7 +322,10 @@ function parseMime(raw) {
 
 async function emlToHtml(file) {
   // латиница-1: каждый байт → символ, чтобы потом правильно раскодировать части в их кодировках
-  const raw = new TextDecoder('latin1').decode(new Uint8Array(await file.arrayBuffer()));
+  // (TextDecoder('latin1') на деле windows-1252 и портит байты 80–9F, поэтому переводим сами)
+  const src = new Uint8Array(await file.arrayBuffer());
+  let raw = '';
+  for (let i = 0; i < src.length; i += 32768) raw += String.fromCharCode.apply(null, src.subarray(i, i + 32768));
   const msg = parseMime(raw);
   const all = [];
   (function flat(p) { if (p.parts.length) p.parts.forEach(flat); else all.push(p); })(msg);

@@ -2,6 +2,8 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8">
+  <!-- выполняются только свои скрипты; данные уходят только на этот сайт и в счётчик посещений -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' blob: data:; script-src 'self' blob: 'unsafe-eval' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src * data: blob:; media-src 'self' blob: data:; font-src 'self' blob: data:; connect-src 'self' blob: data: https://*.goatcounter.com http://bullconvert.localhost:*; object-src 'none'; base-uri 'none'; form-action 'self'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>BullConvert — конвертер файлов</title>
   <link rel="icon" href="bullconvert.svg?v=47" type="image/svg+xml">
@@ -308,6 +310,7 @@
   <script src="site-config.js"></script>
   <script src="i18n.js"></script>
   <script src="bull.js"></script>
+  <script src="clean.js"></script>
   <script src="app.js"></script>
   <script src="office.js"></script>
   <script src="docx.js"></script>

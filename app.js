@@ -43,6 +43,7 @@ const CDN = {
 const vendorUrl = (p) => new URL('vendor/' + p, location.href).href;
 // карты кодировок и стандартные шрифты для pdf.js: китайские/японские PDF и PDF без встроенных шрифтов
 const PDFJS_OPTS = () => ({ cMapUrl: vendorUrl('npm/pdfjs-dist@3.11.174/cmaps/'), cMapPacked: true,
+  isEvalSupported: false, // шрифт из чужого PDF не должен выполняться как код (CVE-2024-4367)
   standardFontDataUrl: vendorUrl('npm/pdfjs-dist@3.11.174/standard_fonts/') });
 
 const libPromises = {};
@@ -3099,7 +3100,12 @@ function textToHtml(text) {
     .map((p) => `<p>${escapeHtml(p.trim()).replace(/\n/g, '<br>')}</p>`).join('\n');
 }
 
+/** Документ → HTML. Содержимое чужое, поэтому наружу выходит только очищенным (clean.js) */
 async function docToHtml(file, ext, onProgress, onStatus) {
+  return cleanHtml(await docToRawHtml(file, ext, onProgress, onStatus));
+}
+
+async function docToRawHtml(file, ext, onProgress, onStatus) {
   switch (canon(ext)) {
     case 'txt': return textToHtml(await readText(file));
     case 'md':
@@ -4046,6 +4052,7 @@ const SERVER_ERRORS = {
   UNSUPPORTED: 'Для этого типа документа КОМПАС такое преобразование не поддерживает.',
   ARCHIVE_FAILED: 'Не удалось распаковать архив (повреждён или формат не поддерживается).',
   ARCHIVE_ENCRYPTED: 'Архив защищён паролем — распаковать нельзя.',
+  ADMIN_ONLY: 'Сервер не принял запрос. Обновите страницу (F5) и повторите.',
   BAD_PARAMS: 'Неверный запрос к серверу.',
   OFFICE_NOT_INSTALLED: 'На компьютере не найден Microsoft Office.',
   OFFICE_BLOCKED: 'Word/PowerPoint показал вопрос на экране компьютера и ждёт ответа. Ответьте на него (лучше отметить «Не показывать это сообщение») и повторите.',
@@ -4108,7 +4115,7 @@ async function autoConnect() {
 async function serverPost(path, file) {
   if (location.protocol === 'file:') throw new Error('Нужен сервер BullConvert: нажмите «Запустить BullConvert» вверху страницы или откройте ярлык BullConvert на рабочем столе.');
   let r;
-  try { r = await fetch(path, { method: 'POST', body: file, headers: { 'Content-Type': 'application/octet-stream' } }); }
+  try { r = await fetch(path, { method: 'POST', body: file, headers: { 'Content-Type': 'application/octet-stream', 'X-BC-Admin': '1' } }); }
   catch { throw new Error('Нет связи с сервером BullConvert. Откройте ярлык BullConvert на рабочем столе и повторите.'); }
   if (r.status === 404 || r.status === 405) {
     throw new Error('Этот формат здесь не поддерживается.');
@@ -4357,12 +4364,12 @@ function prefetchFor(item) {
   // файл пойдёт через Word/PowerPoint — запускаем его заранее (держится открытым 10 минут)
   if (!TEST_MODE && usesOffice(e, t)) {
     const app = officeApp(e);
-    if (!officeWarmed.has(app)) { officeWarmed.add(app); fetch(`/api/warm?app=${app}`, { method: 'POST' }).catch(() => officeWarmed.delete(app)); }
+    if (!officeWarmed.has(app)) { officeWarmed.add(app); fetch(`/api/warm?app=${app}`, { method: 'POST', headers: { 'X-BC-Admin': '1' } }).catch(() => officeWarmed.delete(app)); }
   }
   // чертёж КОМПАС на компьютере владельца: КОМПАС запускается заранее (первый запуск — до минуты)
   if (item.cat === 'cad' && pcFeatures && !TEST_MODE && !kompasWarmed && e !== 'dxf') {
     kompasWarmed = true;
-    fetch('/api/warm?app=kompas', { method: 'POST' }).catch(() => { kompasWarmed = false; });
+    fetch('/api/warm?app=kompas', { method: 'POST', headers: { 'X-BC-Admin': '1' } }).catch(() => { kompasWarmed = false; });
   }
   if (e === 'pdf' || (item.cat === 'doc' && ['png', 'jpg'].includes(t))) libs.push('pdfjs');
   if (['docx', 'odt', 'epub', 'pptx', 'xlsx', 'ods'].includes(e) || ['docx', 'gost', 'epub', 'xlsx'].includes(t)) libs.push('jszip');
