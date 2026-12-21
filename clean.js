@@ -140,22 +140,36 @@ function guardJSZip(JSZip) {
   };
 }
 
-/** Размер содержимого ZIP по его оглавлению (для библиотек, которые распаковывают файл сами). Не ZIP — 0 */
+/** Размер содержимого ZIP по его оглавлению. Не ZIP — 0; оглавление необычное (Zip64, сдвиг) — null */
 async function zipDeclaredSize(file) {
   if (file.size < 22) return 0;
-  const sig = new Uint8Array(await file.slice(0, 2).arrayBuffer());
-  if (sig[0] !== 0x50 || sig[1] !== 0x4b) return 0;
+  const sig = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+  const zip = sig[0] === 0x50 && sig[1] === 0x4b;
   const tail = new DataView(await file.slice(Math.max(0, file.size - 65557)).arrayBuffer());
   let e = tail.byteLength - 22;
   while (e >= 0 && tail.getUint32(e, true) !== 0x06054b50) e--;
-  if (e < 0) return 0;
+  if (e < 0) return zip ? null : 0;
   const size = tail.getUint32(e + 12, true), start = tail.getUint32(e + 16, true);
+  if (!zip || size === 0xFFFFFFFF || start === 0xFFFFFFFF || start + size !== file.size - tail.byteLength + e) return null;
   const dir = new DataView(await file.slice(start, start + size).arrayBuffer());
-  let total = 0;
-  for (let o = 0; o + 46 <= dir.byteLength && dir.getUint32(o, true) === 0x02014b50;) {
-    total += dir.getUint32(o + 24, true);
+  let total = 0, o = 0;
+  while (o + 46 <= dir.byteLength && dir.getUint32(o, true) === 0x02014b50) {
+    const n = dir.getUint32(o + 24, true);
+    if (n === 0xFFFFFFFF) return null;
+    total += n;
     o += 46 + dir.getUint16(o + 28, true) + dir.getUint16(o + 30, true) + dir.getUint16(o + 32, true);
   }
-  return total;
+  return o === dir.byteLength ? total : null;
 }
-async function guardZipFile(file) { takeBytes(zipBudget(file.size, false), await zipDeclaredSize(file)); }
+
+const ZIP_DOCS = new Set(['docx', 'docm', 'dotx', 'xlsx', 'xlsm', 'pptx', 'pptm', 'ppsx', 'odt', 'ods', 'odp', 'epub', 'doc', 'xls', 'ppt']);
+/** Документ перед чтением: оглавлению верим, только если оно обычное, иначе распаковываем под счётчиком */
+async function guardZipFile(file) {
+  const declared = await zipDeclaredSize(file);
+  if (declared !== null) { takeBytes(zipBudget(file.size, false), declared); return; }
+  if (!ZIP_DOCS.has(extOf(file.name || ''))) return;
+  await loadLib('jszip');
+  let zip;
+  try { zip = await JSZip.loadAsync(file); } catch { return; } // не читается и дальше — ошибку покажет сама конвертация
+  for (const entry of Object.values(zip.files)) if (!entry.dir) await entry.async('uint8array');
+}
