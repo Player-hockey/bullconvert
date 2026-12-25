@@ -18,8 +18,7 @@ var uiTheme = (() => {
     root.classList.add('theme-swap');
     root.dataset.theme = t;
     setTimeout(() => root.classList.remove('theme-swap'), 60);
-    const m = document.querySelector('meta[name="theme-color"]');
-    if (m) m.content = t === 'dark' ? '#141a17' : '#f4f6f0';
+    themeColorMeta();
   };
   apply(saved());
   sys.addEventListener('change', () => apply(saved()));
@@ -28,9 +27,53 @@ var uiTheme = (() => {
   return { toggle() { const t = root.dataset.theme === 'dark' ? 'light' : 'dark'; try { localStorage.setItem('bcTheme', t); } catch { /* приватный режим */ } apply(t); } };
 })();
 
+/* ---- палитра: зелёная (обычная), розовая с красным, синяя с голубым; запоминается, как тема ---- */
+var uiPalette = (() => {
+  const root = document.documentElement;
+  const LIST = ['green', 'rose', 'blue'];
+  const NAMES = { green: 'зелёная', rose: 'розовая', blue: 'синяя' };
+  const saved = () => {
+    let p = null;
+    try { p = localStorage.getItem('bcPalette'); } catch { /* приватный режим */ }
+    return LIST.includes(p) ? p : 'green';
+  };
+  const apply = (p) => {
+    root.classList.add('theme-swap');
+    if (p === 'green') delete root.dataset.palette; else root.dataset.palette = p;
+    setTimeout(() => root.classList.remove('theme-swap'), 60);
+    themeColorMeta();
+    // логотип и значок вкладки — в цвет палитры
+    const logo = p === 'green' ? 'bullconvert.svg?v=47' : `bullconvert-${p}.svg?v=1`;
+    const setLogo = () => {
+      for (const img of document.querySelectorAll('.brand img')) img.src = logo;
+      const ic = document.querySelector('link[rel="icon"][type="image/svg+xml"]');
+      if (ic) ic.href = logo;
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', setLogo, { once: true }); else setLogo();
+    const b = document.getElementById('paletteBtn');
+    if (b) b.dataset.next = NAMES[LIST[(LIST.indexOf(p) + 1) % LIST.length]];
+  };
+  apply(saved());
+  window.addEventListener('storage', (e) => { if (e.key === 'bcPalette') apply(saved()); });
+  return {
+    current: saved,
+    next() { const p = LIST[(LIST.indexOf(saved()) + 1) % LIST.length]; try { localStorage.setItem('bcPalette', p); } catch { /* приватный режим */ } apply(p); return p; },
+    refresh() { apply(saved()); },
+  };
+})();
+
+/** Цвет строки браузера на телефоне — как фон страницы при текущих теме и палитре */
+function themeColorMeta() {
+  const m = document.querySelector('meta[name="theme-color"]');
+  if (!m) return;
+  const bg = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
+  if (bg) m.content = bg;
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   const el = (id) => document.getElementById(id);
   if (el('themeBtn')) el('themeBtn').onclick = () => uiTheme.toggle();
+  if (el('paletteBtn')) { uiPalette.refresh(); el('paletteBtn').onclick = () => uiPalette.next(); }
   const zone = el('drop'), list = el('list'), input = el('picker');
   if (!zone || !list || !input || typeof targetsFor !== 'function') return; // не главная страница
   const calm = matchMedia('(prefers-reduced-motion: reduce)');

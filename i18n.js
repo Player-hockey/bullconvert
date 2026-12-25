@@ -14,7 +14,7 @@ const I18N_EN = {
   'Архив распакуется сам. Перетащите его в область загрузки и выберите формат для файлов внутри.': 'Archives are unpacked automatically. Drop one into the upload area and pick a format for the files inside.',
   'Шрифты': 'Fonts', 'Архивы': 'Archives', 'Письма': 'E-mail', 'Субтитры': 'Subtitles', 'Контакты и календарь': 'Contacts & calendar',
   'DOCX по ГОСТ': 'DOCX per GOST', 'PDF с поиском': 'Searchable PDF', 'Кадры JPG': 'JPG frames',
-  'Установить': 'Install', 'Устройства': 'Devices', 'Светлая или тёмная тема': 'Light or dark theme',
+  'Установить': 'Install', 'Устройства': 'Devices', 'Светлая или тёмная тема': 'Light or dark theme', 'Цвет оформления': 'Colour scheme',
   'Работает прямо на вашем устройстве': 'Runs right on your device', 'Любой файл —': 'Any file,', 'в нужном формате': 'in the format you need',
   'Файл': 'File', 'Формат': 'Format', 'Результат': 'Result', 'Приватно': 'Private', 'Файлы не покидают устройство': 'Files never leave your device',
   'Подготовить за один раз': 'One-time setup', 'Больше, чем конвертер': 'More than a converter', 'Правка PDF, Word, Excel и фото': 'Edit PDF, Word, Excel and photos',
