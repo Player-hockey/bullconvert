@@ -171,6 +171,24 @@ const baseOf = (name) => (name.includes('.') ? name.slice(0, name.lastIndexOf('.
 // Пока BullConvert открыт не на нём (публичный сайт, телефон, другой компьютер),
 // эти форматы считаются неподдерживаемыми и нигде не упоминаются.
 let pcFeatures = false;
+// ?guest=1 — владелец смотрит сайт глазами посетителя
+const GUEST_VIEW = new URLSearchParams(location.search).has('guest');
+/** Открытые конвертации (site-config.js) для чужого устройства; null — открыто всё */
+const guestLimit = () => ((pcFeatures || TEST_MODE) && !GUEST_VIEW ? null : (typeof SITE_CONFIG !== 'undefined' && SITE_CONFIG.guestConversions) || null);
+/** Что предлагать человеку: в списке файлов и в «Из чего — во что». Инструменты берут targetsFor — они работают полностью */
+function openTargets(cat, ext) {
+  const all = targetsFor(cat, ext), open = guestLimit();
+  return open ? (open[canon(ext)] || []).filter((t) => all.includes(t)) : all;
+}
+const zipLike = (ext) => ['zip', 'tar', 'gz', 'tgz'].includes(ext);
+/** Архив посетителя: распаковка обычных ZIP/TAR открыта, остальные — после проверки */
+const archiveOpen = (ext) => !guestLimit() || zipLike(ext);
+function limitItem(item) {
+  if (!item.cat) return;
+  item.targets = openTargets(item.cat, item.ext);
+  const last = rememberedTarget(item.ext);
+  item.target = [item.target, last].find((t) => t && item.targets.includes(t)) || item.targets[0] || null;
+}
 let officeAvailable = false; // на компьютере владельца установлен Microsoft Office
 // Режим автоматических проверок (tests/tests.html): только на этом компьютере; Office и статистика отключены,
 // чтобы проверялось то же, что работает у посетителей публичного сайта
@@ -4321,9 +4339,10 @@ async function addFiles(entries, parentPath = '', depth = 0, budget = undefined)
     items.push(item);
     list.appendChild(buildRow(item));
     await identify(item);
+    limitItem(item);
     rebuildTargets(item);
     refreshRow(item);
-    if (item.cat === 'archive') unpack(item);
+    if (item.cat === 'archive' && archiveOpen(item.ext)) unpack(item);
     prefetchFor(item);
   }
   updateToolbar();
@@ -4549,7 +4568,7 @@ function refreshRow(item) {
   meta.className = 'meta';
   progress.hidden = item.status !== 'work';
   target.disabled = item.status === 'work' || !item.targets || !item.targets.length;
-  target.hidden = item.cat === 'archive';
+  target.hidden = !!item.cat && (item.cat === 'archive' || !item.targets || !item.targets.length);
   item.el.li.querySelector('.arrow').hidden = item.cat === 'archive';
   action.disabled = false;
   action.className = 'btn action';
@@ -4559,14 +4578,15 @@ function refreshRow(item) {
 
   // быстрые действия: редактирование документа и инструменты PDF
   const L = [];
-  if (item.cat === 'doc' && item.ext) L.push(['doc', '✏ Редактировать текст'], ['translate', item.translated ? `🌐 Переведено (${item.translated})` : '🌐 Перевести']);
+  const open = !!item.target; // закрытый формат: правку было бы не во что сохранить
+  if (open && item.cat === 'doc' && item.ext) L.push(['doc', '✏ Редактировать текст'], ['translate', item.translated ? `🌐 Переведено (${item.translated})` : '🌐 Перевести']);
   // правка самого файла Office (с сохранением оформления) — в «Инструментах»
   if (['docx', 'docm'].includes(item.ext)) L.push(['wedit', '📝 Править файл Word']);
   if (['xlsx', 'xlsm'].includes(item.ext)) L.push(['xedit', '📝 Править таблицу']);
   if (item.ext === 'pptx') L.push(['pedit', '📝 Править слайды']);
   if (item.ext === 'pdf') L.push(['pages', '🛠 Страницы'], ['compress', '🗜 Сжать'], ['edit', '✍ Текст/подпись'], ['stamp', '# Номера/знак'], ['protect', '🔒 Пароль'], ['redact', '⬛ Скрыть данные']);
-  if (item.cat === 'image' && item.ext) L.push(['img', item.editedImage ? '✂ Изменить фото (изменено)' : '✂ Обрезать, повернуть, сжать']);
-  if (item.cat === 'media' && item.ext) L.push(['media', item.trim ? `✂ Обрезка ${fmtTime(item.trim.start)}–${item.trim.end ? fmtTime(item.trim.end) : 'конец'}` : '✂ Обрезать']);
+  if (open && item.cat === 'image' && item.ext) L.push(['img', item.editedImage ? '✂ Изменить фото (изменено)' : '✂ Обрезать, повернуть, сжать']);
+  if (open && item.cat === 'media' && item.ext) L.push(['media', item.trim ? `✂ Обрезка ${fmtTime(item.trim.start)}–${item.trim.end ? fmtTime(item.trim.end) : 'конец'}` : '✂ Обрезать']);
   if (item.status === 'done' && canShareFiles()) L.push(['share', '📤 Поделиться']);
   const sig = L.map((x) => x.join(':')).join('|');
   if (item.el.links.dataset.sig !== sig) {
@@ -4592,6 +4612,14 @@ function refreshRow(item) {
     meta.textContent = `${size} · формат не поддерживается`;
     meta.classList.add('err');
     action.textContent = 'Нет';
+    action.disabled = true;
+  } else if (!item.target && item.cat === 'archive' && item.unpacked) {
+    meta.textContent = `${size} · распакован · ${filesWord(item.unpacked)}`;
+    action.textContent = 'Готово';
+    action.disabled = true;
+  } else if (!item.target && !(item.cat === 'archive' && archiveOpen(item.ext))) {
+    meta.textContent = `${size} · этот формат появится чуть позже, после проверок`;
+    action.textContent = 'Скоро';
     action.disabled = true;
   } else if (item.status === 'done') {
     meta.textContent = `Готово · ${formatSize(item.result.blob.size)}${item.result.note ? ' · ' + item.result.note : ''}${item.result.warn ? ' · ' + item.result.warn : ''}`;
@@ -4768,7 +4796,7 @@ function updateToolbar() {
   const done = items.filter((i) => i.status === 'done');
   $('count').textContent = `Файлов: ${items.length}` + (done.length ? ` · готово: ${done.length}` : '');
   $('zipAll').disabled = done.length === 0;
-  $('convertAll').disabled = !items.some((i) => i.cat && i.cat !== 'archive' && i.status !== 'done' && i.status !== 'work');
+  $('convertAll').disabled = !items.some((i) => i.target && i.cat !== 'archive' && i.status !== 'done' && i.status !== 'work');
   updateBulk();
 }
 
@@ -4949,11 +4977,11 @@ var convUI = (() => {
 })();
 
 $('convertAll').onclick = async () => {
-  convUI.start(items.filter((i) => i.cat && i.cat !== 'archive' && i.status !== 'done' && i.status !== 'work'));
+  convUI.start(items.filter((i) => i.target && i.cat !== 'archive' && i.status !== 'done' && i.status !== 'work'));
   const running = new Set();
   const start = (item) => { const p = convertItem(item).finally(() => running.delete(p)); running.add(p); };
   for (const item of [...items]) {
-    if (!item.cat || item.cat === 'archive' || item.status === 'done' || item.status === 'work') continue;
+    if (!item.target || item.cat === 'archive' || item.status === 'done' || item.status === 'work') continue;
     if (heavyItem(item) || PARALLEL === 1) { await Promise.all(running); await convertItem(item); continue; }
     while (running.size >= PARALLEL) await Promise.race(running);
     start(item);
@@ -5235,8 +5263,10 @@ if (onThisPC && location.protocol.startsWith('http')) {
 
 // Возможности компьютера владельца (КОМПАС/DWG, RAR/7Z) включаются только когда
 // BullConvert открыт на этом компьютере и его сервер отвечает
+/** Надписи страницы: полный или короткий набор конвертаций (style.css: .only-limited, .hide-limited) */
+const showAccess = () => document.body.classList.toggle('limited', !!guestLimit());
 async function detectServer() {
-  if (!onThisPC || !location.protocol.startsWith('http')) return;
+  if (GUEST_VIEW || !onThisPC || !location.protocol.startsWith('http')) return;
   try {
     const st = await (await fetch('/api/status', { cache: 'no-store' })).json();
     if (!st.server) return;
@@ -5247,15 +5277,17 @@ async function detectServer() {
     for (const it of items) {
       if (it.status === 'work') continue;
       if (it.cat) {
-        if (['doc', 'ppt'].includes(canon(it.ext))) { it.targets = targetsFor(it.cat, it.ext); rebuildTargets(it); }
+        limitItem(it); rebuildTargets(it); refreshRow(it); // владельцу открыто всё
+        if (it.cat === 'archive' && !it.unpacked) unpack(it);
         continue;
       }
-      await identify(it); rebuildTargets(it); refreshRow(it);
+      await identify(it); limitItem(it); rebuildTargets(it); refreshRow(it);
       if (it.cat === 'archive') unpack(it);
     }
     updateToolbar();
   } catch { /* сервера нет — только браузерные форматы */ }
 }
-detectServer();
+if (!onThisPC || GUEST_VIEW) showAccess(); // у владельца — после ответа сервера, чтобы надписи не мигали
+detectServer().finally(showAccess);
 
 autoConnect();

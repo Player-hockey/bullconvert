@@ -20,6 +20,8 @@ const I18N_EN = {
   'Подготовить за один раз': 'One-time setup', 'Больше, чем конвертер': 'More than a converter', 'Правка PDF, Word, Excel и фото': 'Edit PDF, Word, Excel and photos',
   'Из чего — во что': 'From — to', 'Найти формат, например heic': 'Find a format, e.g. heic', 'Найти формат': 'Find a format', 'Есть файл': 'I have',
   'можно превратить в': 'converts to', 'Такого формата нет. Попробуйте другое название.': 'No such format. Try another name.',
+  'Больше конвертаций появится чуть позже, после проверок.': 'More conversions are coming a little later, after testing.', 'Этот формат появится чуть позже, после проверок.': 'This format is coming a little later, after testing.',
+  'PDF, Word, Excel, PowerPoint, фото и звук из видео': 'PDF, Word, Excel, PowerPoint, photos and audio from video', 'этот формат появится чуть позже, после проверок': 'this format is coming a little later, after testing', 'Скоро': 'Soon',
   'Нажмите на нужный формат и выберите файл.': 'Pick a target format, then choose your file.', 'Полный список возможностей': 'Full list of features',
   'Документы и книги': 'Documents & books', 'Чертежи': 'Drawings',
   // шапка и общие

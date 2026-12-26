@@ -2,7 +2,7 @@
   "id": "./",
   "name": "BullConvert — конвертер файлов",
   "short_name": "BullConvert",
-  "description": "Документы, PDF, книги, DjVu, фото, таблицы, аудио, видео и архивы — прямо на вашем устройстве.",
+  "description": "PDF, Word, Excel, PowerPoint, фото и звук из видео — прямо на вашем устройстве.",
   "lang": "ru",
   "start_url": "./",
   "scope": "./",

@@ -121,7 +121,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!CATEGORIES[cat]) return [];
     // КОМПАС и AutoCAD — только на компьютере владельца, остальным виден лишь DXF
     const pc = document.body.classList.contains('pc');
-    return [...new Set(CATEGORIES[cat].in.map(canon))].filter((x) => (cat !== 'cad' || pc || x === 'dxf') && targetsFor(cat, x).length)
+    return [...new Set(CATEGORIES[cat].in.map(canon))].filter((x) => (cat !== 'cad' || pc || x === 'dxf') && openTargets(cat, x).length)
       .sort((a, b) => rank(a) - rank(b));
   };
   const chip = (text, cls, on) => {
@@ -134,7 +134,7 @@ document.addEventListener('DOMContentLoaded', () => {
     box.replaceChildren();
     el('mapFromName').textContent = S.from ? S.from.toUpperCase() : '—';
     if (!S.from) return;
-    targetsFor(S.cat, S.from).forEach((t, i) => {
+    openTargets(S.cat, S.from).forEach((t, i) => {
       const full = targetLabel(t), b = chip(full.replace(/ \(.*\)$/, ''), 'map-chip to', () => pick(S.from, t));
       if (b.textContent !== full) b.title = full;
       b.style.setProperty('--i', i);
@@ -151,7 +151,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // поиск идёт по всем видам файлов сразу
     const found = S.q ? tabs.flatMap(([c]) => CATEGORIES[c].in.filter((x) => x.includes(S.q)).map((x) => [c, canon(x)])).filter(([c, x]) => sources(c).includes(x)) : sources(S.cat).map((x) => [S.cat, x]);
     // такого исходного файла нет, но в этот формат можно перевести — показываем, из чего
-    if (S.q && !found.length) for (const [c] of tabs) for (const x of sources(c)) if (targetsFor(c, x).some((t) => t === S.q)) found.push([c, x]);
+    if (S.q && !found.length) for (const [c] of tabs) for (const x of sources(c)) if (openTargets(c, x).some((t) => t === S.q)) found.push([c, x]);
     const seen = new Set(), items = found.filter(([, x]) => !seen.has(x) && seen.add(x)).sort((a, b) => (b[1] === S.q) - (a[1] === S.q) || rank(a[1]) - rank(b[1]));
     if (!items.some(([, x]) => x === S.from) || S.q) [S.cat, S.from] = items[0] || [S.cat, ''];
     el('mapFrom').replaceChildren(...items.map(([c, x]) => {
@@ -165,6 +165,9 @@ document.addEventListener('DOMContentLoaded', () => {
     }));
     const zip = !items.length && ['zip', 'tar', 'gz', 'tgz'].includes(S.q);
     el('mapEmpty').hidden = items.length > 0 || zip;
+    // посетителю: формат есть, но пока закрыт
+    el('mapEmpty').textContent = guestLimit() && Object.values(CATEGORIES).some((c) => c.in.includes(S.q) || c.in.some((x) => targetsFor(catOf(x) || '', x).includes(S.q)))
+      ? 'Этот формат появится чуть позже, после проверок.' : 'Такого формата нет. Попробуйте другое название.';
     el('mapZip').hidden = !zip;
     drawTo();
   };
@@ -184,8 +187,9 @@ document.addEventListener('DOMContentLoaded', () => {
   el('mapSearch').addEventListener('input', (e) => { S.q = e.target.value.trim().toLowerCase().replace(/^\./, ''); draw(); });
   draw();
   // компьютер владельца определяется чуть позже — тогда добавляются чертежи КОМПАС
-  let pc = document.body.classList.contains('pc');
-  new MutationObserver(() => { const now = document.body.classList.contains('pc'); if (now !== pc) { pc = now; draw(); } }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+  const access = () => ['pc', 'limited'].filter((k) => document.body.classList.contains(k)).join();
+  let pc = access();
+  new MutationObserver(() => { const now = access(); if (now !== pc) { pc = now; draw(); } }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
 
   /* ---- карточки под рабочей областью ---- */
   el('goPrivacy').onclick = () => go(el('privacy'));

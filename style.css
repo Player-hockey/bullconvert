@@ -254,6 +254,9 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; gap: 6
 
 /* только на компьютере владельца (КОМПАС, RAR/7Z) */
 body:not(.pc) .only-pc { display: none !important; }
+/* короткий набор конвертаций на чужих устройствах (site-config.js) */
+body:not(.limited) .only-limited, body.limited .hide-limited { display: none !important; }
+.map-soon { margin: 12px 0 0; padding: 10px 14px; border-radius: 12px; background: var(--accent-soft); color: var(--accent-strong); font-size: 14px; font-weight: 600; }
 
 /* значок «Поделиться» iOS в инструкции */
 .ios-share { width: 1.25em; height: 1.25em; vertical-align: -0.25em; margin: 0 2px; fill: none; stroke: #0a84ff; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
