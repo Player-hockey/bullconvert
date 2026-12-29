@@ -620,6 +620,28 @@ function pnmToCanvas(u8) {
   return c;
 }
 
+/** TIFF с JPEG внутри, где цвет записан сразу как RGB: UTIF принимает его за YCbCr и портит цвета.
+    Дописываем пометку «без перевода цвета» и отдаём полосы (плитки) браузеру. null — обычный случай, справится UTIF. */
+async function tiffRgbJpeg(buf, ifd, w, h) {
+  const off = ifd.t273 || ifd.t324, len = ifd.t279 || ifd.t325;
+  if (!ifd.t259 || ifd.t259[0] !== 7 || !ifd.t262 || ifd.t262[0] !== 2 || !off || !len || (ifd.t284 && ifd.t284[0] === 2)) return null;
+  const src = new Uint8Array(buf), tables = ifd.t347 ? Uint8Array.from(ifd.t347) : null;
+  const tile = !ifd.t273, tw = tile ? ifd.t322[0] : w, th = tile ? ifd.t323[0] : (ifd.t278 ? ifd.t278[0] : h), cols = Math.ceil(w / tw);
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d');
+  const adobe = [0xFF, 0xEE, 0, 14, 0x41, 0x64, 0x6F, 0x62, 0x65, 0, 100, 0, 0, 0, 0, 0];
+  for (let i = 0; i < off.length; i++) {
+    const part = src.subarray(off[i], off[i] + len[i]);
+    if (part[0] !== 0xFF || part[1] !== 0xD8 || (part[2] === 0xFF && (part[3] === 0xE0 || part[3] === 0xEE))) return null; // цвет описан в самом JPEG
+    const jpg = new Blob([new Uint8Array([0xFF, 0xD8, ...adobe]), tables ? tables.subarray(2, tables.length - 2) : new Uint8Array(0), part.subarray(2)], { type: 'image/jpeg' });
+    let bmp;
+    try { bmp = await createImageBitmap(jpg); } catch { return null; }
+    g.drawImage(bmp, (i % cols) * tw, Math.floor(i / cols) * th);
+    bmp.close();
+  }
+  return c;
+}
+
 /** Страницы TIFF (сканы часто многостраничные) → холсты. Браузеры TIFF сами не открывают. */
 async function tiffCanvases(file, maxPages = 5000) {
   await loadLib('pako'); // нужен UTIF для сжатия Deflate
@@ -633,6 +655,8 @@ async function tiffCanvases(file, maxPages = 5000) {
     // размер из заголовка проверяем до распаковки: «50000×50000» в маленьком файле — это гигабайты памяти
     const tw = ifd.width || (ifd.t256 && ifd.t256[0]) || 0, th = ifd.height || (ifd.t257 && ifd.t257[0]) || 0;
     if (tw * th > MAX_CANVAS_AREA) throw new Error('Страница TIFF слишком большая для браузера.');
+    const direct = await tiffRgbJpeg(buf, ifd, tw, th);
+    if (direct) { out.push(direct); continue; }
     UTIF.decodeImage(buf, ifd);
     const rgba = UTIF.toRGBA8(ifd);
     const c = document.createElement('canvas');
