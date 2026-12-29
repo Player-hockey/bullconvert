@@ -4,8 +4,6 @@
    из SVG — векторный PDF, PNG и JPG. Линии, полилинии (с дугами), окружности, дуги, эллипсы, сплайны,
    тексты, блоки (вставки и размеры), цвета слоёв, толщины линий. */
 
-// цвета AutoCAD (ACI) — основные; 7 (белый/чёрный) на бумаге чёрный
-const ACI = { 1: '#ff0000', 2: '#c8b400', 3: '#00a000', 4: '#00a0c8', 5: '#0000ff', 6: '#c800c8', 7: '#000000', 8: '#808080', 9: '#a0a0a0', 30: '#ff7f00', 40: '#ff9f00', 140: '#0080ff', 150: '#0060c0', 250: '#333333', 251: '#505050', 252: '#696969', 253: '#828282', 254: '#bebebe', 255: '#ffffff' };
 
 async function dxfToSvg(file) {
   // кодировка: новые DXF — UTF-8, старые русские — Windows-1251 ($DWGCODEPAGE ANSI_1251)
@@ -94,16 +92,6 @@ async function dxfToSvg(file) {
   const prims = [];
   // чертёж печатается чёрным (как PDF из КОМПАС/AutoCAD при печати), белый — тоже чёрным
   const colorOf = () => '#000000';
-  const colorOfReal = (e, inherit) => {
-    const lay = layers[val(e, 8, '0')] || { color: 7 };
-    let c = num(e, 62, 256);
-    if (c === 256) c = lay.color;
-    if (c === 0) return inherit || '#000000';
-    const tc = val(e, 420);
-    if (tc) return '#' + (+tc).toString(16).padStart(6, '0');
-    return ACI[c] || '#000000';
-  };
-  void colorOfReal;
   const dashOf = (e, inheritLt, scale) => {
     let lt = (val(e, 6) || 'BYLAYER').toUpperCase();
     if (lt === 'BYLAYER') lt = ((layers[val(e, 8, '0')] || {}).lt || 'CONTINUOUS').toUpperCase();
@@ -158,22 +146,24 @@ async function dxfToSvg(file) {
         }
         return out;
       };
+      // объект «вид снизу» (выдавливание 230 = −1, зеркальные объекты): его X в чертеже — с обратным знаком, дуги идут в другую сторону
+      const mir = (en) => (num(en, 230, 1) < 0 ? -1 : 1);
+      const ocs = (en, vs) => (mir(en) < 0 ? vs.map((v) => ({ ...v, x: -v.x, b: -(v.b || 0) })) : vs);
       switch (e.type) {
         case 'LINE': path([[num(e, 10), num(e, 20)], [num(e, 11), num(e, 21)]]); break;
         case 'XLINE': case 'RAY': break; // бесконечные линии на бумаге не рисуем
         case 'LWPOLYLINE': {
-          const xs = all(e, 10), ys = all(e, 20), vs = [];
+          const ys = all(e, 20), vs = [];
           // прогиб (42) относится к вершине перед ним
           let vi = -1;
           for (const [code, v] of e.g) { if (code === 10) vs[++vi] = { x: parseFloat(v), y: ys[vi], b: 0 }; else if (code === 42 && vi >= 0) vs[vi].b = parseFloat(v); }
-          void xs;
           const closed = (num(e, 70) & 1) === 1;
-          path(bulgePts(vs, closed), closed);
+          path(bulgePts(ocs(e, vs), closed), closed);
           break;
         }
-        case 'POLYLINE': { const closed = (num(e, 70) & 1) === 1; if (e.verts && e.verts.length) path(bulgePts(e.verts, closed), closed); break; }
-        case 'CIRCLE': path(arcPts(num(e, 10), num(e, 20), num(e, 40), 0, 360), true); break;
-        case 'ARC': path(arcPts(num(e, 10), num(e, 20), num(e, 40), num(e, 50), num(e, 51))); break;
+        case 'POLYLINE': { const closed = (num(e, 70) & 1) === 1; if (e.verts && e.verts.length) path(bulgePts(ocs(e, e.verts), closed), closed); break; }
+        case 'CIRCLE': path(arcPts(mir(e) * num(e, 10), num(e, 20), num(e, 40), 0, 360), true); break;
+        case 'ARC': path(mir(e) < 0 ? arcPts(-num(e, 10), num(e, 20), num(e, 40), 180 - num(e, 51), 180 - num(e, 50)) : arcPts(num(e, 10), num(e, 20), num(e, 40), num(e, 50), num(e, 51))); break;
         case 'ELLIPSE': {
           const cx = num(e, 10), cy = num(e, 20), mx = num(e, 11), my = num(e, 21), ratio = num(e, 40, 1);
           const r = Math.hypot(mx, my), rot = Math.atan2(my, mx);
@@ -390,7 +380,8 @@ async function dxfConvert(file, target, opts, onStatus) {
     });
   }
   // картинка: 300 точек на дюйм по длинной стороне, но не больше 7000
-  const k = Math.min(300 / 72, 7000 / Math.max(pw, ph));
+  // и не больше 16 млн точек — предел холста в Safari на iPhone и iPad
+  const k = Math.min(300 / 72, 7000 / Math.max(pw, ph), Math.sqrt(16e6 / (pw * ph)));
   const img = await imageFromUrl('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg));
   const c = document.createElement('canvas');
   c.width = Math.round(pw * k); c.height = Math.round(ph * k);

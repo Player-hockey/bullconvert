@@ -10,21 +10,24 @@
 
 // Все библиотеки — свои копии в vendor/ (скачивает tools/vendor.py)
 const CDN = {
-  xlsx:        'vendor/npm/xlsx@0.18.5/dist/xlsx.full.min.js',
+  xlsx:        'vendor/npm/xlsx@0.20.3/dist/xlsx.full.min.js',
   yaml:        'vendor/npm/js-yaml@4.1.0/dist/js-yaml.min.js',
   marked:      'vendor/npm/marked@12.0.2/marked.min.js',
   turndown:    'vendor/npm/turndown@7.1.3/dist/turndown.js',
   mammoth:     'vendor/npm/mammoth@1.8.0/mammoth.browser.min.js',
-  pdfjs:       'vendor/npm/pdfjs-dist@3.11.174/build/pdf.min.js',
-  pdfjsWorker: 'vendor/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js',
+  pdfjs:       'vendor/npm/pdfjs-dist@6.5.438/legacy/build/pdf.min.mjs',
+  pdfjsWorker: 'vendor/npm/pdfjs-dist@6.5.438/legacy/build/pdf.worker.min.mjs',
+  // для старых браузеров, которые новую версию не понимают
+  pdfjsOld:       'vendor/npm/pdfjs-dist@3.11.174/build/pdf.min.js',
+  pdfjsOldWorker: 'vendor/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js',
   html2pdf:    'vendor/npm/html2pdf.js@0.10.1/dist/html2pdf.bundle.min.js',
-  pdfmake:     'vendor/npm/pdfmake@0.2.10/build/pdfmake.bc2.min.js',
+  pdfmake:     'vendor/npm/pdfmake@0.2.10/build/pdfmake.bc11.min.js',
   pdfmakeFonts:'vendor/npm/pdfmake@0.2.10/build/vfs_fonts.js',
   htmlToPdfmake:'vendor/npm/html-to-pdfmake@2.5.13/browser.js',
   jspdf:       'vendor/npm/jspdf@2.5.1/dist/jspdf.umd.min.js',
   jszip:       'vendor/npm/jszip@3.10.1/dist/jszip.min.js',
   lame:        'vendor/npm/lamejs@1.2.1/lame.min.js',
-  tesseract:   'vendor/npm/tesseract.js@5.1.1/dist/tesseract.min.js',
+  tesseract:   'vendor/npm/tesseract.js@7.0.0/dist/tesseract.min.js',
   heic2any:    'vendor/npm/heic2any@0.0.4/dist/heic2any.min.js',
   djvu:        'vendor/djvu/djvu.js',
   qrcode:      'vendor/npm/qrcode-generator@1.4.4/qrcode.js',
@@ -37,14 +40,22 @@ const CDN = {
   // векторные картинки Windows (WMF/EMF): формулы и схемы в документах Word
   wmf:         'vendor/npm/rtf.js@3.0.9/dist/WMFJS.bundle.min.js',
   emf:         'vendor/npm/rtf.js@3.0.9/dist/EMFJS.bundle.min.js',
+  charts:      'charts.js', // диаграммы из DOCX/XLSX/PPTX
 };
 
 /** Полный адрес файла из vendor/ (нужен для воркеров и модулей) */
 const vendorUrl = (p) => new URL('vendor/' + p, location.href).href;
 // карты кодировок и стандартные шрифты для pdf.js: китайские/японские PDF и PDF без встроенных шрифтов
-const PDFJS_OPTS = () => ({ cMapUrl: vendorUrl('npm/pdfjs-dist@3.11.174/cmaps/'), cMapPacked: true,
+const PDFJS_OPTS = () => ({ cMapUrl: vendorUrl('npm/pdfjs-dist@6.5.438/cmaps/'), cMapPacked: true,
   isEvalSupported: false, // шрифт из чужого PDF не должен выполняться как код (CVE-2024-4367)
-  standardFontDataUrl: vendorUrl('npm/pdfjs-dist@3.11.174/standard_fonts/') });
+  maxImageSize: IS_IOS ? 40e6 : 150e6, // картинка «на миллиарды точек» внутри PDF не распаковывается (вкладка упала бы)
+  // предел холста известен (все картинки до maxImageSize помещаются) — иначе pdf.js проверяет его заново на каждом скане, ~0,1 с на страницу
+  ...(IS_IOS ? {} : { canvasMaxAreaInBytes: 150e6 * 4 }),
+  wasmUrl: vendorUrl('npm/pdfjs-dist@6.5.438/wasm/'), // быстрая расшифровка сканов (JPEG 2000, JBIG2)
+  fontExtraProperties: true, // имя шрифта: по нему определяются гарнитура и «жирный»
+  iccUrl: vendorUrl('npm/pdfjs-dist@6.5.438/iccs/'),
+  standardFontDataUrl: vendorUrl('npm/pdfjs-dist@6.5.438/standard_fonts/') });
+const PDFJS_WASM = ['openjpeg', 'jbig2', 'qcms_bg'].map((f) => `vendor/npm/pdfjs-dist@6.5.438/wasm/${f}.wasm`);
 
 const libPromises = {};
 // библиотеки, которые дополняют другую и должны загружаться строго после неё
@@ -74,54 +85,102 @@ const CAD_2D = ['cdw', 'frw'];
 const CAD_SPEC = ['spw', 'kdw'];
 const CAD_ACAD = ['dwg', 'dxf'];
 const CAD_3D = ['m3d', 'a3d', 't3d'];
-const VIDEO_EXT = ['mp4', 'webm', 'mov', 'mkv'];
-const ARCHIVES = ['zip', 'rar', '7z', 'tar', 'gz', 'tgz', 'bz2', 'xz'];
+const VIDEO_EXT = ['mp4', 'webm', 'mov', 'mkv', 'm4v', 'ts', 'mts', 'm2ts', '3gp', '3g2', 'f4v'];
+// фото с фотоаппаратов: внутри почти всегда есть полноразмерный JPEG, сделанный самой камерой
+const RAW_EXT = ['cr2', 'nef', 'nrw', 'arw', 'srf', 'sr2', 'dng', 'orf', 'pef', 'erf', '3fr', 'mef', 'mos', 'kdc', 'dcr'];
+// фото, которые читает ImageMagick (модуль ≈16 МБ скачивается при первом таком файле)
+const MAGICK_IN = ['jp2', 'j2k', 'jpc', 'jpm', 'jxl', 'dds', 'exr', 'hdr', 'pcx', 'dcx', 'sgi', 'ras', 'sun', 'xbm', 'xpm', 'xcf', 'pict', 'pct',
+  'cur', 'mng', 'jng', 'wbmp', 'fits', 'fts', 'dpx', 'cin', 'miff', 'pam', 'pfm', 'qoi', 'viff', 'otb', 'pcd', 'psb', 'ptif', 'mpo', 'dcm',
+  'cut', 'rla', 'sfw', 'tim', 'wpg', 'pes',
+  // RAW, которые разбирает только ImageMagick (LibRaw)
+  'cr3', 'crw', 'raf', 'rw2', 'mrw', 'x3f', 'srw', 'iiq', 'rwl', 'k25'];
+// во что сохраняет ImageMagick
+const MAGICK_OUT = ['avif', 'jxl', 'jp2', 'psd', 'eps', 'tga', 'dds', 'exr', 'hdr', 'pcx', 'sgi', 'ras', 'xbm', 'xpm', 'cur', 'qoi', 'wbmp', 'fits', 'dpx', 'pict', 'pam', 'ppm'];
+// старый звук без сжатия (Apple AIFF, Sun AU) — браузеры его не читают, разбираем сами
+const PCM_EXT = ['aiff', 'aif', 'aifc', 'au', 'snd', 'amr', 'awb']; // звук, который разбираем сами (AMR — через opencore-amr)
+// текстовые файлы (код, журналы, настройки) — как обычный текст
+const CODE_TEXT = ['log', 'ini', 'cfg', 'conf', 'nfo', 'css', 'js', 'mjs', 'py', 'java', 'c', 'h', 'cpp', 'hpp', 'cs', 'php', 'go', 'rs', 'kt', 'swift', 'rb', 'lua', 'pl', 'sh', 'bat', 'cmd', 'ps1', 'tex', 'vb', 'asm'];
+const ARCHIVES = ['zip', 'rar', '7z', 'tar', 'gz', 'tgz', 'bz2', 'xz', 'tbz2', 'tbz', 'txz', 'iso', 'cab', 'cpio', 'lzh', 'lha', 'xar', 'lzma', 'ar'];
+// их распаковывает libarchive в браузере (у владельца при ошибке — ещё и сервер)
+// перепаковка: цель → [формат libarchive, сжатие, расширение файла]
+// (ZIP, TAR, TAR.GZ собираем сами: запись без внешнего сжатия в libarchive.js 2.0.2 даёт пустой файл, поэтому 7Z не пишем)
+const REPACK = { zip: [null, null, 'zip'], tar: [null, null, 'tar'], tgz: [null, 'gzip', 'tar.gz'], tbz2: ['raw', 'bzip2', 'tar.bz2'], txz: ['raw', 'xz', 'tar.xz'] };
+const LIBARCHIVE_EXT = ARCHIVES.filter((e) => !['zip', 'tar', 'gz', 'tgz'].includes(e));
 
 const CATEGORIES = {
-  image:   { label: 'Фото',    in: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif', 'ico', 'svg', 'avif', 'heic', 'heif', 'tif', 'tiff', 'psd', 'tga'] },
-  data:    { label: 'Данные',  in: ['csv', 'tsv', 'json', 'xlsx', 'xls', 'ods', 'xml', 'yaml', 'yml', 'vcf', 'ics', 'ndjson', 'jsonl'] },
-  doc:     { label: 'Док',     in: ['txt', 'md', 'markdown', 'html', 'htm', 'docx', 'doc', 'dot', 'rtf', 'odt', 'pptx', 'ppsx', 'ppt', 'pps', 'pdf', 'djvu', 'djv', 'epub', 'fb2', 'mobi', 'azw', 'azw3', 'prc', 'odp', 'srt', 'vtt', 'ass', 'ssa', 'eml'] },
-  media:   { label: 'Медиа',   in: ['mp3', 'wav', 'ogg', 'oga', 'opus', 'm4a', 'aac', 'flac', 'webm', 'mp4', 'mov', 'mkv'] },
+  image:   { label: 'Фото',    in: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif', 'ico', 'svg', 'avif', 'heic', 'heif', 'tif', 'tiff', 'psd', 'tga', 'jfif', 'jpe', 'jfi', 'pjpeg', 'emf', 'wmf', 'ppm', 'pgm', 'pbm', 'pnm', ...RAW_EXT, ...MAGICK_IN] },
+  data:    { label: 'Данные',  in: ['csv', 'tsv', 'json', 'xlsx', 'xls', 'ods', 'xlsm', 'xlsb', 'numbers', 'fods', 'dbf', 'et', 'xltx', 'xltm', 'slk', 'sylk', 'dif', 'wk1', 'wk3', 'wks', 'qpw', 'xml', 'yaml', 'yml', 'vcf', 'ics', 'ndjson', 'jsonl'] },
+  doc:     { label: 'Док',     in: ['txt', 'md', 'markdown', 'html', 'htm', 'docx', 'docm', 'dotx', 'dotm', 'doc', 'dot', 'rtf', 'odt', 'pptx', 'pptm', 'ppsx', 'ppsm', 'potx', 'potm', 'ppt', 'pps', 'pot', 'pdf', 'djvu', 'djv', 'epub', 'fb2', 'mobi', 'azw', 'azw3', 'prc', 'odp', 'srt', 'vtt', 'ass', 'ssa', 'eml', 'cbz', 'ai', 'xps', 'oxps', ...CODE_TEXT] },
+  media:   { label: 'Медиа',   in: ['mp3', 'wav', 'ogg', 'oga', 'opus', 'm4a', 'aac', 'flac', ...PCM_EXT, ...VIDEO_EXT] },
   cad:     { label: 'CAD',     in: [...CAD_2D, ...CAD_SPEC, ...CAD_ACAD, ...CAD_3D] },
   archive: { label: 'Архив',   in: ARCHIVES },
-  font:    { label: 'Шрифт',   in: ['ttf', 'otf', 'woff', 'woff2'] },
+  font:    { label: 'Шрифт',   in: ['ttf', 'otf', 'woff', 'woff2', 'eot'] },
 };
 
-const SAME = { jpeg: 'jpg', yml: 'yaml', htm: 'html', markdown: 'md', oga: 'ogg', djv: 'djvu', heif: 'heic', azw: 'mobi', azw3: 'mobi', prc: 'mobi', tif: 'tiff', dot: 'doc', pps: 'ppt', ppsx: 'pptx', jsonl: 'ndjson', ssa: 'ass', vcard: 'vcf' };
+const SAME = { jpeg: 'jpg', yml: 'yaml', htm: 'html', markdown: 'md', oga: 'ogg', djv: 'djvu', heif: 'heic', azw: 'mobi', azw3: 'mobi', prc: 'mobi', tif: 'tiff', dot: 'doc', pps: 'ppt', ppsx: 'pptx', jsonl: 'ndjson', ssa: 'ass', vcard: 'vcf',
+  jfif: 'jpg', jpe: 'jpg', jfi: 'jpg', pjpeg: 'jpg', pnm: 'ppm', pgm: 'ppm', pbm: 'ppm', pct: 'pict', fts: 'fits', sun: 'ras', aif: 'aiff', aifc: 'aiff', snd: 'au', sylk: 'slk',
+  docm: 'docx', dotx: 'docx', dotm: 'docx', pptm: 'pptx', ppsm: 'pptx', potx: 'pptx', potm: 'pptx', pot: 'ppt', ai: 'pdf', oxps: 'xps',
+  ...Object.fromEntries(CODE_TEXT.map((e) => [e, 'txt'])) };
 const canon = (e) => SAME[e] || e;
 
 // Запись MP4 умеют Chrome/Edge (новые версии) и Safari; иначе предлагаем WEBM
 const MP4_TYPES = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4;codecs=avc1', 'video/mp4'];
 const WEBM_TYPES = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
 const recordable = (types) => (window.MediaRecorder && types.find((m) => MediaRecorder.isTypeSupported(m))) || null;
+// Быстрая перекодировка (Mediabunny на WebCodecs): видео — в разы быстрее записи в реальном времени
+const FAST_MEDIA = typeof VideoDecoder !== 'undefined' && typeof AudioEncoder !== 'undefined';
+// запись видео с проигрывателя (запасной путь без WebCodecs); в Safari её нет
+const CAN_CAPTURE = typeof HTMLMediaElement !== 'undefined' && ('captureStream' in HTMLMediaElement.prototype || 'mozCaptureStream' in HTMLMediaElement.prototype);
+// умеет ли браузер сохранять WEBP (старый Safari — нет)
+const CAN_WEBP = (() => { try { const c = document.createElement('canvas'); c.width = c.height = 1; return c.toDataURL('image/webp').startsWith('data:image/webp'); } catch { return false; } })();
+// какие форматы звука умеет записывать этот браузер (проверка без загрузки библиотеки)
+const AUDIO_ENC = new Set();
+if (FAST_MEDIA) {
+  for (const [t, codec] of [['m4a', 'mp4a.40.2'], ['ogg', 'opus'], ['flac', 'flac']]) {
+    AudioEncoder.isConfigSupported({ codec, sampleRate: 48000, numberOfChannels: 2, ...(t === 'flac' ? {} : { bitrate: 128000 }) })
+      .then((r) => { if (r.supported) AUDIO_ENC.add(t); }).catch(() => {});
+  }
+}
+// AAC и рингтон iPhone (M4R) — тем же кодировщиком, что M4A; OPUS — тем же, что OGG
+const audioTargets = () => AUDIO_OUT.filter((t) => AUDIO_ENC.has({ aac: 'm4a', m4r: 'm4a', opus: 'ogg' }[t] || t));
+const AUDIO_OUT = ['m4a', 'aac', 'm4r', 'ogg', 'opus', 'flac'];
 
 function targetsFor(cat, ext) {
   const not = (list) => list.filter((t) => t !== canon(ext));
   switch (cat) {
     // txt/docx у фото — распознавание текста со снимка
-    case 'image': return not(['png', 'jpg', 'webp', 'pdf', 'spdf', 'nobg', 'gif', 'tiff', 'bmp', 'ico', 'pptx', 'txt', 'docx', 'xlsx']);
+    // анимированный GIF — ещё и в видео
+    case 'image': return not(['png', 'jpg', ...(CAN_WEBP || typeof Worker !== 'undefined' ? ['webp'] : []), 'pdf', 'spdf', 'gif', ...(ext === 'gif' && FAST_MEDIA ? ['mp4', 'webm'] : []), 'tiff', 'bmp', 'ico', ...(ext === 'svg' ? [] : ['svg']), 'pptx', 'txt', 'docx', 'xlsx', ...MAGICK_OUT]);
     case 'data':
       // контакты и календарь — в таблицы и документы, а таблицы — обратно в контакты/календарь
       if (canon(ext) === 'vcf' || ext === 'ics') return ['csv', 'xlsx', 'pdf', 'docx', 'json', 'html', 'md', 'ods'];
-      return not(['pdf', 'xlsx', 'ods', 'xls', 'docx', 'csv', 'tsv', 'json', 'ndjson', 'yaml', 'xml', 'html', 'md', 'sql', 'vcf', 'ics']);
-    case 'font': return ext === 'woff' ? ['ttf', 'pdf', 'png'] : ext === 'woff2' ? [] : ['woff', 'pdf', 'png'];
+      return not(['pdf', 'xlsx', 'ods', 'xls', 'xlsb', 'fods', 'dbf', 'slk', 'dif', 'docx', 'png', 'jpg', 'csv', 'tsv', 'json', 'ndjson', 'yaml', 'xml', 'html', 'md', 'sql', 'vcf', 'ics']);
+    case 'font': return not(['ttf', 'woff', 'woff2', 'eot', 'svg', 'pdf', 'png']);
+    // архив распаковывается сразу; строка остаётся — его можно перепаковать в другой формат
+    case 'archive': return Object.keys(REPACK).filter((t) => t !== ({ tgz: 'tgz', tbz: 'tbz2', tbz2: 'tbz2', txz: 'txz' }[ext] || ext));
     case 'doc':
-      if (ext === 'pdf') return ['docx', 'gost', 'spdf', 'xlsx', 'pptx', 'odt', 'txt', 'md', 'html', 'epub', 'fb2', 'png', 'jpg'];
+      if (canon(ext) === 'xps') return ['pdf', 'png', 'jpg', 'tiff'];
+      if (ext === 'ai') return ['pdf', 'png', 'jpg', 'spdf', 'docx', 'pptx', 'tiff', 'txt', 'html'];
+      if (canon(ext) === 'pdf') return ['docx', 'gost', 'spdf', 'xlsx', 'pptx', 'odt', 'rtf', 'txt', 'md', 'html', 'epub', 'fb2', 'png', 'jpg', 'tiff', 'cbz'];
       // субтитры: друг в друга и в документ (расшифровка с временем)
-      if (ext === 'srt' || ext === 'vtt') return [ext === 'srt' ? 'vtt' : 'srt', 'txt', 'docx', 'pdf', 'html', 'odt'];
-      if (canon(ext) === 'ass') return ['srt', 'vtt', 'txt', 'docx', 'pdf', 'html', 'odt'];
+      if (ext === 'srt' || ext === 'vtt') return [ext === 'srt' ? 'vtt' : 'srt', 'ass', 'sbv', 'lrc', 'txt', 'docx', 'pdf', 'html', 'odt'];
+      if (canon(ext) === 'ass') return ['srt', 'vtt', 'sbv', 'lrc', 'txt', 'docx', 'pdf', 'html', 'odt'];
       if (ext === 'eml') return ['pdf', 'docx', 'html', 'txt', 'md', 'odt', 'rtf', 'attach'];
-      if (ext === 'odp') return ['pdf', 'docx', 'txt', 'md', 'html', 'odt'];
-      if (canon(ext) === 'djvu') return ['pdf', 'spdf', 'pptx', 'png', 'jpg', 'docx', 'txt', 'md', 'html', 'epub', 'fb2'];
+      // комикс: ZIP с картинками страниц
+      if (ext === 'cbz') return ['pdf'];
+      if (ext === 'odp') return ['pdf', 'pptx', 'png', 'jpg', 'docx', 'txt', 'md', 'html', 'odt'];
+      if (canon(ext) === 'djvu') return ['pdf', 'spdf', 'pptx', 'png', 'jpg', 'tiff', 'cbz', 'docx', 'txt', 'md', 'html', 'epub', 'fb2'];
       // слайды рисуются в браузере; на компьютере владельца с Office — ещё и точно через PowerPoint/Word
-      if (canon(ext) === 'pptx') return ['pdf', 'jpg', 'docx', 'txt', 'md', 'html'];
+      if (canon(ext) === 'pptx') return ['pdf', 'jpg', 'png', 'docx', 'txt', 'md', 'html'];
       if (canon(ext) === 'ppt') return ['pdf', ...(pcFeatures && officeAvailable ? ['pptx', 'jpg'] : []), 'docx', 'txt', 'md', 'html'];
-      if (canon(ext) === 'doc') return ['pdf', 'docx', 'gost', 'rtf', 'odt', 'txt', 'html', 'md', 'epub', 'fb2'];
+      if (canon(ext) === 'doc') return ['pdf', 'docx', 'gost', 'rtf', 'odt', 'txt', 'html', 'md', 'epub', 'fb2', 'xlsx'];
       // «DOCX по ГОСТ» — для документов, которые сдают как отчёт (не для книг)
-      return not(['pdf', 'docx', ...(['epub', 'fb2', 'mobi'].includes(canon(ext)) ? [] : ['gost']), 'odt', 'rtf', 'png', 'jpg', 'epub', 'fb2', 'html', 'md', 'txt']);
+      // таблицы из документа — в Excel
+      return not(['pdf', 'docx', ...(['epub', 'fb2', 'mobi'].includes(canon(ext)) ? [] : ['gost']), 'odt', 'rtf', 'png', 'jpg', 'epub', 'fb2', 'html', 'md', 'txt', ...(['docx', 'odt', 'rtf', 'html', 'md'].includes(canon(ext)) ? ['xlsx'] : [])]);
     case 'media':
-      if (VIDEO_EXT.includes(ext)) return not([...(recordable(MP4_TYPES) ? ['mp4'] : []), 'webm', 'gif', 'mp3', 'wav', 'frames']);
-      return not(['mp3', 'wav']);
+      if (VIDEO_EXT.includes(ext)) return not([...(FAST_MEDIA || (CAN_CAPTURE && recordable(MP4_TYPES)) ? ['mp4'] : []), ...(FAST_MEDIA || CAN_CAPTURE ? ['webm'] : []), ...(FAST_MEDIA ? ['mkv', 'mov'] : []), 'gif', 'mp3', 'wav', ...audioTargets(), 'frames', 'framespng']);
+      if (PCM_EXT.includes(ext)) return not(['mp3', 'wav', 'aiff']);
+      return not(['mp3', 'wav', 'aiff', ...audioTargets(), ...(FAST_MEDIA && AUDIO_ENC.has('m4a') ? ['mp4'] : [])]); // MP4 — звук с картинкой (для YouTube)
     case 'cad':
       // КОМПАС сохраняет PDF, а Word и остальное BullConvert делает из него в браузере
       if (CAD_2D.includes(ext)) return ['pdf', 'docx', 'dwg', 'dxf', 'png', 'jpg', 'odt', 'rtf', 'html'];
@@ -136,8 +195,9 @@ function targetsFor(cat, ext) {
 
 // Понятные названия особых вариантов в списке форматов
 const TARGET_LABELS = {
-  nobg: 'PNG без фона',
   frames: 'Кадры JPG (ZIP)',
+  framespng: 'Кадры PNG без потерь (ZIP)',
+  tgz: 'TAR.GZ', tbz2: 'TAR.BZ2', txz: 'TAR.XZ',
   spdf: 'PDF с поиском (распознать текст)',
   gost: 'DOCX по ГОСТ (поля, шрифт 14, интервал 1,5)',
   attach: 'Вложения письма (ZIP)',
@@ -146,15 +206,20 @@ const targetLabel = (t) => TARGET_LABELS[t] || t.toUpperCase();
 
 const MIME = {
   png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', bmp: 'image/bmp', ico: 'image/x-icon',
-  gif: 'image/gif', tiff: 'image/tiff', mp4: 'video/mp4',
+  gif: 'image/gif', tiff: 'image/tiff', mp4: 'video/mp4', cbz: 'application/vnd.comicbook+zip', aiff: 'audio/aiff',
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  slk: 'application/vnd.ms-excel', dif: 'text/plain', svg: 'image/svg+xml',
+  woff2: 'font/woff2', eot: 'application/vnd.ms-fontobject', ttf: 'font/ttf', otf: 'font/otf',
+  avif: 'image/avif', jxl: 'image/jxl', jp2: 'image/jp2', psd: 'image/vnd.adobe.photoshop', eps: 'application/postscript', tga: 'image/x-tga', dds: 'image/vnd-ms.dds', exr: 'image/x-exr', ppm: 'image/x-portable-pixmap', cur: 'image/x-icon',
+  xlsb: 'application/vnd.ms-excel.sheet.binary.macroEnabled.12', fods: 'application/vnd.oasis.opendocument.spreadsheet', dbf: 'application/dbase',
   csv: 'text/csv;charset=utf-8', tsv: 'text/tab-separated-values;charset=utf-8',
   json: 'application/json;charset=utf-8', yaml: 'text/yaml;charset=utf-8', xml: 'application/xml;charset=utf-8',
   html: 'text/html;charset=utf-8', md: 'text/markdown;charset=utf-8', txt: 'text/plain;charset=utf-8',
   pdf: 'application/pdf', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   epub: 'application/epub+zip', fb2: 'application/x-fictionbook+xml', zip: 'application/zip',
   mp3: 'audio/mpeg', wav: 'audio/wav', webm: 'video/webm',
-  dwg: 'image/vnd.dwg', dxf: 'image/vnd.dxf', cdw: 'application/octet-stream', svg: 'image/svg+xml',
+  mkv: 'video/x-matroska', mov: 'video/quicktime', m4a: 'audio/mp4', m4r: 'audio/mp4', aac: 'audio/aac', ogg: 'audio/ogg', opus: 'audio/ogg', flac: 'audio/flac',
+  dwg: 'image/vnd.dwg', dxf: 'image/vnd.dxf', cdw: 'application/octet-stream',
   step: 'model/step', stl: 'model/stl', igs: 'model/iges',
   odt: 'application/vnd.oasis.opendocument.text', rtf: 'application/rtf',
   ods: 'application/vnd.oasis.opendocument.spreadsheet', xls: 'application/vnd.ms-excel',
@@ -162,7 +227,7 @@ const MIME = {
   pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   sql: 'application/sql;charset=utf-8', ndjson: 'application/x-ndjson;charset=utf-8',
   vcf: 'text/vcard;charset=utf-8', ics: 'text/calendar;charset=utf-8',
-  woff: 'font/woff', ttf: 'font/ttf', otf: 'font/otf',
+  woff: 'font/woff',
 };
 
 const extOf = (name) => (name.includes('.') ? name.split('.').pop().toLowerCase() : '');
@@ -196,7 +261,7 @@ const TEST_MODE = ['localhost', '127.0.0.1', 'bullconvert.localhost'].includes(l
 const catOf = (ext) => {
   const c = Object.keys(CATEGORIES).find((k) => CATEGORIES[k].in.includes(ext)) || null;
   // DXF рисуется прямо в браузере — доступен везде; остальные чертежи — только с КОМПАС на компьютере владельца
-  if (!pcFeatures && ((c === 'cad' && ext !== 'dxf') || (c === 'archive' && !['zip', 'tar', 'gz', 'tgz'].includes(ext)))) return null;
+  if (!pcFeatures && c === 'cad' && ext !== 'dxf') return null;
   return c;
 };
 
@@ -215,7 +280,9 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
 const layoutTimeout = (bytes) => Math.round(Math.min(30 * 60e3, 60e3 + (bytes / 1048576) * 20e3));
 // Предел размера холста: Safari/iPhone — 16,7 млн точек, остальные браузеры — больше
 const IS_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-const MAX_CANVAS_AREA = IS_IOS ? 16_000_000 : 120_000_000, MAX_CANVAS_SIDE = IS_IOS ? 4096 * 4 : 32_000;
+// Android и другие телефоны: памяти мало — холст 120 Мп (~480 МБ) уронил бы вкладку
+const IS_PHONE = !IS_IOS && /Android|Mobile/i.test(navigator.userAgent);
+const MAX_CANVAS_AREA = IS_IOS ? 16_000_000 : IS_PHONE ? ((navigator.deviceMemory || 4) <= 4 ? 16_000_000 : 32_000_000) : 120_000_000, MAX_CANVAS_SIDE = IS_IOS ? 4096 * 4 : 32_000;
 /** Масштаб, при котором холст w×h (при scale=1) помещается в пределы браузера */
 const canvasFit = (w, h, scale) => Math.min(scale, Math.sqrt(MAX_CANVAS_AREA / (w * h)), MAX_CANVAS_SIDE / w, MAX_CANVAS_SIDE / h);
 
@@ -225,7 +292,35 @@ function bytesToBase64(u8) {
   return btoa(s);
 }
 
-/** Текст в любой кодировке: BOM, объявленная кодировка, UTF-8, иначе Windows-1251 (старые русские файлы). */
+/**
+ * Русский текст не в UTF-8: Windows-1251, DOS (866) или KOI8-R. В верной кодировке частые буквы — частые в русском языке,
+ * нет значков внутри слов и заглавных после строчных. Другую кодировку берём, только если она явно лучше Windows-1251.
+ */
+function guessCyrillic(u8) {
+  const FREQ = 'оеаинтсрвлкмдпуяыьгзбчйхжшюцщэфъё', part = u8.subarray(0, 65536); // буквы по убыванию частоты
+  let high = 0;
+  const score = (enc) => {
+    let sum = 0, prev = '', same = 0;
+    high = 0;
+    for (const c of new TextDecoder(enc).decode(part)) {
+      same = c === prev ? same + 1 : 0;
+      const box = c >= '\u2500' && c <= '\u259f';
+      if (c > '\x7f' && !(box && same > 2)) { // длинные линии в таблицах DOS не считаем
+        high++;
+        const i = FREQ.indexOf(c.toLowerCase());
+        sum -= i >= 0 ? 1 + i * 0.12 : box ? 4 : /[іїєґ№«»—–„“”…§°²³\u00a0]/i.test(c) ? 3 : 6;
+        if (i >= 0 && c !== c.toLowerCase() && /[а-яё]/.test(prev)) sum -= 4;
+      }
+      prev = c;
+    }
+    return sum;
+  };
+  let best = 'windows-1251', top = score(best), lead = Math.max(5, high * 0.2);
+  for (const enc of ['ibm866', 'koi8-r']) { const s = score(enc); if (high && s > top + lead) { best = enc; top = s; lead = 0; } }
+  return best;
+}
+
+/** Текст в любой кодировке: BOM, объявленная кодировка, UTF-8, иначе старые русские кодировки. */
 function decodeText(input) {
   const u8 = input instanceof Uint8Array ? input : new Uint8Array(input);
   if (u8[0] === 0xEF && u8[1] === 0xBB && u8[2] === 0xBF) return new TextDecoder('utf-8').decode(u8.subarray(3));
@@ -238,7 +333,12 @@ function decodeText(input) {
     if (enc !== 'utf-8' && enc !== 'utf8') { try { return new TextDecoder(enc).decode(u8); } catch { /* неизвестная кодировка */ } }
   }
   try { return new TextDecoder('utf-8', { fatal: true }).decode(u8); }
-  catch { return new TextDecoder('windows-1251').decode(u8); }
+  catch {
+    // UTF-8 с редкими битыми знаками (обрезанный файл) остаётся UTF-8
+    const t = new TextDecoder('utf-8').decode(u8), bad = (t.match(/\ufffd/g) || []).length;
+    if (bad * 50 < (t.match(/[а-яё]/gi) || []).length) return t;
+    return new TextDecoder(guessCyrillic(u8)).decode(u8);
+  }
 }
 const readText = async (file) => decodeText(new Uint8Array(await file.arrayBuffer()));
 
@@ -282,23 +382,31 @@ async function canvasToBlobMax(canvas, type, quality, maxKB) {
   const max = maxKB * 1024;
   let c = canvas;
   for (let step = 0; step < 12; step++) {
+    // во сколько раз уменьшить снимок, если не влезает: сразу по отношению размеров, а не по 0,8 за шаг
+    let k = 0.8;
     if (type === 'image/png') {
       const b = await canvasToBlob(c, type);
       if (b.size <= max) return b;
+      k = Math.min(0.9, Math.sqrt(max / b.size) * 0.95);
     } else {
-      let lo = 0.3, hi = Math.min(0.95, quality || 0.92), best = null;
+      let lo = 0.3, hi = Math.min(1, quality || 0.92), best = null;
       const top = await canvasToBlob(c, type, hi);
       if (top.size <= max) return top;
-      for (let i = 0; i < 7; i++) {
-        const q = (lo + hi) / 2;
-        const b = await canvasToBlob(c, type, q);
-        if (b.size <= max) { best = b; lo = q; } else hi = q;
+      const low = await canvasToBlob(c, type, lo);
+      if (low.size <= max) {
+        best = low;
+        for (let i = 0; i < 5; i++) {
+          const q = (lo + hi) / 2;
+          const b = await canvasToBlob(c, type, q);
+          if (b.size <= max) { best = b; lo = q; } else hi = q;
+        }
+        return best;
       }
-      if (best) return best;
+      k = Math.min(0.9, Math.sqrt(max / low.size) * 0.95);
     }
     if (c.width < 64 || c.height < 64) break;
     const s = document.createElement('canvas');
-    s.width = Math.round(c.width * 0.8); s.height = Math.round(c.height * 0.8);
+    s.width = Math.max(1, Math.round(c.width * k)); s.height = Math.max(1, Math.round(c.height * k));
     const ctx = s.getContext('2d');
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(c, 0, 0, s.width, s.height);
@@ -349,7 +457,11 @@ async function sniff(file) {
   if (s(0, 4) === 'Rar!') return 'rar';
   if (h[0] === 0x37 && h[1] === 0x7A && h[2] === 0xBC && h[3] === 0xAF) return '7z';
   if (h[0] === 0x1F && h[1] === 0x8B) return 'gz';
+  if (s(0, 9) === '#!AMR-WB\n') return 'awb';
+  if (s(0, 6) === '#!AMR\n') return 'amr';
   if (s(0, 3) === 'BZh') return 'bz2';
+  if (h[0] === 0xFD && s(1, 5) === '7zXZ\u0000') return 'xz';
+  if (s(0, 4) === 'MSCF') return 'cab';
   if (s(257, 5) === 'ustar') return 'tar';
   if (s(0, 4) === 'AC10') return 'dwg';           // AutoCAD (в т.ч. его резервные копии .bak)
   if (s(60, 8) === 'BOOKMOBI') return 'mobi';
@@ -381,6 +493,133 @@ async function sniff(file) {
 
 /* ========================== ИЗОБРАЖЕНИЯ ========================== */
 
+/* ---------- ImageMagick (WebAssembly): редкие форматы фото ---------- */
+let magickPromise = null;
+const magick = () => (magickPromise ||= (async () => {
+  const M = await import(vendorUrl('npm/@imagemagick/magick-wasm@0.0.47/dist/index.js'));
+  const wasm = await fetch(vendorUrl('npm/@imagemagick/magick-wasm@0.0.47/dist/x86/magick.wasm'));
+  if (!wasm.ok) throw new Error('wasm');
+  await M.initializeImageMagick(new Uint8Array(await wasm.arrayBuffer()));
+  // пределы, чтобы вредный заголовок (60000×60000) не исчерпал память модуля
+  M.ResourceLimits.width = 30000n; M.ResourceLimits.height = 30000n; M.ResourceLimits.area = 200000000n;
+  return M;
+})().catch((e) => { magickPromise = null; throw new Error('Не удалось загрузить модуль для этого формата фото. Обновите страницу.', { cause: e }); }));
+const MAGICK_NAME = { pct: 'PICT', fts: 'FITS', sun: 'SUN', jpm: 'JPM', cr3: 'CR3' };
+
+/** Файл редкого формата → PNG (первый кадр или страница) */
+async function magickToPng(file, ext) {
+  const M = await magick();
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let out = null;
+  try {
+    M.ImageMagick.read(bytes, MAGICK_NAME[ext] || ext.toUpperCase(), (img) => { img.write(M.MagickFormat.Png, (d) => { out = d.slice(); }); });
+  } catch (e) { throw new Error(`Не удалось прочитать файл ${ext.toUpperCase()} (повреждён или это вариант формата, который не поддерживается).`, { cause: e }); }
+  return new Blob([out], { type: 'image/png' });
+}
+
+/** Готовая картинка (холст) → редкий формат через ImageMagick */
+async function magickWrite(canvas, target, opts) {
+  const M = await magick();
+  if (target === 'cur' && Math.max(canvas.width, canvas.height) > 256) { // курсор Windows — не больше 256 точек
+    const k = 256 / Math.max(canvas.width, canvas.height), c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(canvas.width * k)); c.height = Math.max(1, Math.round(canvas.height * k));
+    const g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(canvas, 0, 0, c.width, c.height);
+    canvas = c;
+  }
+  const png = new Uint8Array(await (await canvasToBlob(canvas, 'image/png')).arrayBuffer());
+  let out = null;
+  try {
+    M.ImageMagick.read(png, M.MagickFormat.Png, (img) => {
+      if (['avif', 'jxl', 'jp2'].includes(target)) img.quality = Math.round(Math.min(1, opts.quality || 0.9) * 100);
+      img.write(target.toUpperCase(), (d) => { out = d.slice(); });
+    });
+  } catch (e) { throw new Error(`Не удалось сохранить в ${target.toUpperCase()} (картинка слишком большая или формат не принимает её).`, { cause: e }); }
+  return new Blob([out], { type: MIME[target] || 'application/octet-stream' });
+}
+
+/** RAW с фотоаппарата: самый большой JPEG внутри (его делает сама камера), с учётом поворота снимка */
+async function rawPreview(file) {
+  await loadLib('utif');
+  const buf = await file.arrayBuffer(), u8 = new Uint8Array(buf);
+  let ifds;
+  try { ifds = UTIF.decode(buf, { parseMN: false, debug: false }); } catch { throw new Error('Не удалось прочитать RAW-файл.'); }
+  const all = [], walk = (list) => { for (const d of list || []) { all.push(d); walk(d.subIFD); if (d.exifIFD) walk([d.exifIFD]); } };
+  walk(ifds);
+  let best = null;
+  // только обычный JPEG (SOF0–SOF2): сами данные матрицы в CR2/DNG тоже начинаются с FF D8, но это «JPEG без потерь» (SOF3) — браузер его не покажет
+  const tryJpeg = (off, len) => {
+    off = +off; len = +len;
+    if (!(off > 0 && len > 100 && off + len <= u8.length) || u8[off] !== 0xFF || u8[off + 1] !== 0xD8) return;
+    for (let p = off + 2; p + 9 < off + len;) {
+      if (u8[p] !== 0xFF) return;
+      const m = u8[p + 1];
+      if (m === 0xFF) { p++; continue; }
+      if (m >= 0xC0 && m <= 0xCF && m !== 0xC4 && m !== 0xC8 && m !== 0xCC) {
+        if (m > 0xC2) return;
+        const h = (u8[p + 5] << 8) | u8[p + 6], w = (u8[p + 7] << 8) | u8[p + 8];
+        if (!best || w * h > best.w * best.h) best = { off, len, w, h };
+        return;
+      }
+      p += 2 + ((u8[p + 2] << 8) | u8[p + 3]);
+    }
+  };
+  for (const d of all) {
+    if (d.t513 && d.t514) tryJpeg(d.t513[0], d.t514[0]);
+    if (d.t273 && d.t279 && d.t273.length === 1) tryJpeg(d.t273[0], d.t279[0]);
+  }
+  // у некоторых камер (Olympus, Pentax) большой снимок спрятан в служебных данных производителя — маленькую миниатюру не выдаём за фото
+  if (!best || Math.max(best.w, best.h) < 1000) throw new Error('В этом RAW-файле нет готового снимка в полном размере, а «проявлять» RAW браузер не умеет.');
+  const jpg = new Blob([u8.subarray(best.off, best.off + best.len)], { type: 'image/jpeg' });
+  const orient = ifds[0] && ifds[0].t274 ? ifds[0].t274[0] : 1;
+  if (![3, 6, 8].includes(orient)) return jpg;
+  const { img, url } = await loadImage(jpg);
+  const c = document.createElement('canvas'), side = orient !== 3;
+  c.width = side ? img.naturalHeight : img.naturalWidth; c.height = side ? img.naturalWidth : img.naturalHeight;
+  const g = c.getContext('2d');
+  g.translate(c.width / 2, c.height / 2); g.rotate({ 3: Math.PI, 6: Math.PI / 2, 8: -Math.PI / 2 }[orient]);
+  g.drawImage(img, -img.naturalWidth / 2, -img.naturalHeight / 2);
+  URL.revokeObjectURL(url);
+  return canvasToBlob(c, 'image/jpeg', 0.95);
+}
+
+/** Netpbm (PBM, PGM, PPM — текстовые P1–P3 и двоичные P4–P6) → холст */
+function pnmToCanvas(u8) {
+  let o = 0;
+  const tok = () => { // байты сравниваем напрямую: текстовые P2/P3 бывают на десятки миллионов чисел
+    for (;;) {
+      while (o < u8.length && u8[o] <= 32) o++;
+      if (u8[o] === 35) { while (o < u8.length && u8[o] !== 10) o++; continue; } // комментарий
+      break;
+    }
+    let s = '';
+    while (o < u8.length && u8[o] > 32) s += String.fromCharCode(u8[o++]);
+    return s;
+  };
+  const num = () => {
+    while (o < u8.length && (u8[o] <= 32 || u8[o] === 35)) { if (u8[o] === 35) while (o < u8.length && u8[o] !== 10) o++; else o++; }
+    let n = 0, any = false;
+    while (o < u8.length && u8[o] >= 48 && u8[o] <= 57) { n = n * 10 + u8[o++] - 48; any = true; }
+    if (!any && o < u8.length) o++;
+    return any ? n : -1;
+  };
+  const magic = tok(), t = +magic.slice(1);
+  if (magic[0] !== 'P' || !(t >= 1 && t <= 6)) throw new Error('Это не картинка PBM/PGM/PPM.');
+  const w = +tok(), h = +tok(), max = t === 1 || t === 4 ? 1 : +tok();
+  if (!(w > 0 && h > 0 && w * h <= 1e8 && max > 0)) throw new Error('Неверный размер картинки PNM.');
+  o++; // один пробел после заголовка
+  const n = w * h, px = new Uint8ClampedArray(n * 4), ch = t === 3 || t === 6 ? 3 : 1;
+  const two = max > 255, k = 255 / max;
+  let i = 0;
+  const put = (v) => { const p = Math.floor(i / ch) * 4, c = i % ch; if (ch === 1) { px[p] = px[p + 1] = px[p + 2] = v; } else px[p + c] = v; px[Math.floor(i / ch) * 4 + 3] = 255; i++; };
+  if (t === 1) { while (i < n) { while (o < u8.length && (u8[o] < 48 || u8[o] > 49)) o++; if (o >= u8.length) break; put(u8[o++] === 49 ? 0 : 255); } }
+  else if (t === 4) { const rb = Math.ceil(w / 8); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) put((u8[o + y * rb + (x >> 3)] >> (7 - (x & 7))) & 1 ? 0 : 255); }
+  else if (t <= 3) { while (i < n * ch && o < u8.length) { const x = num(); if (x >= 0) put(x * k); } }
+  else { const bpp = two ? 2 : 1; for (let j = 0; j < n * ch && o + bpp <= u8.length; j++, o += bpp) put((two ? (u8[o] << 8) | u8[o + 1] : u8[o]) * k); }
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  c.getContext('2d').putImageData(new ImageData(px, w, h), 0, 0);
+  return c;
+}
+
 /** Страницы TIFF (сканы часто многостраничные) → холсты. Браузеры TIFF сами не открывают. */
 async function tiffCanvases(file, maxPages = 5000) {
   await loadLib('pako'); // нужен UTIF для сжатия Deflate
@@ -391,6 +630,9 @@ async function tiffCanvases(file, maxPages = 5000) {
   const pages = ifds.filter((f) => f.t256 || f.width).slice(0, maxPages);
   const out = [];
   for (const ifd of pages) {
+    // размер из заголовка проверяем до распаковки: «50000×50000» в маленьком файле — это гигабайты памяти
+    const tw = ifd.width || (ifd.t256 && ifd.t256[0]) || 0, th = ifd.height || (ifd.t257 && ifd.t257[0]) || 0;
+    if (tw * th > MAX_CANVAS_AREA) throw new Error('Страница TIFF слишком большая для браузера.');
     UTIF.decodeImage(buf, ifd);
     const rgba = UTIF.toRGBA8(ifd);
     const c = document.createElement('canvas');
@@ -403,6 +645,17 @@ async function tiffCanvases(file, maxPages = 5000) {
 }
 
 async function imageSource(file, ext) {
+  if (RAW_EXT.includes(ext)) {
+    // снимок камеры внутри файла; если его нет или он маленький — «проявляем» RAW через ImageMagick
+    try { return await rawPreview(file); } catch (e) { try { return await magickToPng(file, ext); } catch { throw e; } }
+  }
+  if (MAGICK_IN.includes(ext)) return magickToPng(file, ext);
+  if (ext === 'ppm') return canvasToBlob(pnmToCanvas(new Uint8Array(await file.arrayBuffer())), 'image/png');
+  if (ext === 'emf' || ext === 'wmf') {
+    const url = await metafileToPng(await file.arrayBuffer(), ext);
+    if (!url) throw new Error(`Не удалось нарисовать картинку ${ext.toUpperCase()}.`);
+    return (await fetch(url)).blob();
+  }
   if (ext === 'psd') return canvasToBlob(await psdToCanvas(file), 'image/png');
   if (ext === 'tga') return canvasToBlob(await tgaToCanvas(file), 'image/png');
   if (ext === 'tiff' || ext === 'tif') {
@@ -410,6 +663,9 @@ async function imageSource(file, ext) {
     return canvasToBlob(c, 'image/png');
   }
   if (ext === 'heic' || ext === 'heif') {
+    // Safari открывает HEIC сам — тогда тяжёлая библиотека не нужна
+    const own = new Blob([file], { type: 'image/heic' });
+    try { (await createImageBitmap(own)).close(); return own; } catch { /* браузер не умеет — ниже heic2any */ }
     await loadLib('heic2any');
     let out;
     try { out = await heic2any({ blob: file, toType: 'image/png' }); }
@@ -439,6 +695,9 @@ async function loadImage(blob) {
 }
 
 async function convertImage(file, ext, target, opts, onProgress = () => {}, onStatus = () => {}) {
+  if (ext === 'gif' && (target === 'mp4' || target === 'webm')) return gifToVideo(file, target, onProgress);
+  if (target === 'mp4' || target === 'webm') throw new Error('В видео переводится только анимированный GIF.');
+  if (ext === 'gif' && target === 'webp' && !opts.maxKB) { const a = await gifToAnimatedWebp(file, opts, onProgress); if (a) return a; }
   if (target === 'pptx') {
     // каждая страница (у TIFF их может быть много) — отдельный слайд
     const canv = ext === 'tiff' ? await tiffCanvases(file) : [await (async () => { const { img, url } = await loadImage(await imageSource(file, ext));
@@ -461,6 +720,8 @@ async function convertImage(file, ext, target, opts, onProgress = () => {}, onSt
     let w = img.naturalWidth || 1024;
     let h = img.naturalHeight || 1024;
     if (opts.maxWidth && w > opts.maxWidth) { h = Math.round(h * opts.maxWidth / w); w = opts.maxWidth; }
+    const fit = canvasFit(w, h, 1); // предел холста браузера (Safari — 16,7 Мп): иначе снимок 48 Мп не нарисовать
+    if (fit < 1) { w = Math.max(1, Math.floor(w * fit)); h = Math.max(1, Math.floor(h * fit)); }
 
     const canvas = document.createElement('canvas');
     const ctx = canvas.getContext('2d');
@@ -475,7 +736,9 @@ async function convertImage(file, ext, target, opts, onProgress = () => {}, onSt
     }
 
     canvas.width = w; canvas.height = h;
-    if (['jpg', 'bmp', 'pdf', 'txt', 'docx'].includes(target)) {
+    ctx.imageSmoothingQuality = 'high'; // уменьшение без «лесенки» и ряби
+    // форматы без прозрачности — на белом (иначе прозрачное станет чёрным)
+    if (['jpg', 'bmp', 'pdf', 'txt', 'docx', 'eps', 'pcx', 'wbmp', 'xbm', 'ppm', 'pict', 'ras', 'dpx', 'fits', 'hdr'].includes(target)) {
       ctx.fillStyle = '#fff';
       ctx.fillRect(0, 0, w, h);
     }
@@ -494,12 +757,24 @@ async function convertImage(file, ext, target, opts, onProgress = () => {}, onSt
         sctx.drawImage(canvas, 0, 0, src.width, src.height);
       }
       onStatus('Распознавание текста…');
+      src = ocrSized(src);
+      evenLight(src); // фото листа с тенью от руки или телефона: выравниваем освещение
       const text = (await ocrCanvas(src, onStatus, onProgress)).trim();
       if (!text) throw new Error('Текст на изображении не найден.');
       if (target === 'txt') return new Blob([text + '\n'], { type: MIME.txt });
-      return htmlToDocx(textToHtml(text));
+      return htmlToDocx(ocrTextToHtml(text));
     }
+    // качество 100 % (по умолчанию): результат по возможности не тяжелее исходного; при уменьшенной ширине доля веса — по площади
+    const auto = opts.quality >= 1 && !opts.maxKB, lossy = LOSSY_IMG.includes(ext);
+    const limit = file.size * 1.05 * Math.min(1, w * h / Math.max(1, (img.naturalWidth || img.width) * (img.naturalHeight || img.height)));
     if (target === 'gif') return encodeGIF([ctx.getImageData(0, 0, w, h)], w, h, 0);
+    // SVG с картинкой внутри (не обводка контуров): открывается в любом редакторе векторной графики
+    if (target === 'svg') {
+      const png = ext !== 'jpg' && !RAW_EXT.includes(ext); // прозрачность сохраняется только в PNG
+      const data = png ? canvas.toDataURL('image/png') : canvas.toDataURL('image/jpeg', opts.quality || 0.92);
+      const svg = `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><image width="${w}" height="${h}" href="${data}"/></svg>\n`;
+      return { blob: new Blob([svg], { type: MIME.svg }), ext: 'svg', note: 'картинка внутри SVG, без обводки контуров' };
+    }
     if (target === 'tiff') {
       await loadLib('pako'); await loadLib('utif');
       return new Blob([UTIF.encodeImage(ctx.getImageData(0, 0, w, h).data.buffer, w, h)], { type: MIME.tiff });
@@ -517,13 +792,27 @@ async function convertImage(file, ext, target, opts, onProgress = () => {}, onSt
           return pdf.blob();
         }
       }
-      pdf.add(canvas, Math.min(opts.quality || 0.92, 0.92), null, page);
+      const fit = auto ? await fitQuality(canvas, MIME.jpg, limit) : null;
+      // снимок экрана, схема: JPG 100 % тяжелее исходного, а при меньшем качестве мутнеют цветные буквы — кладём без потерь
+      const png = fit && fit.q < 1 && !lossy ? await codecEncode(canvas, 'png') : null;
+      if (png && png.size <= Math.max(limit, fit.blob.size)) pdf.addPng(new Uint8Array(await png.arrayBuffer()), page);
+      else pdf.add(canvas, fit ? fit.q : opts.quality || 0.92, null, page);
       return pdf.blob();
     }
-    // фото без фона: нейросеть прямо в браузере (модель скачивается один раз)
-    if (target === 'nobg') {
-      const blob = await removeBackground(await canvasToBlob(canvas, 'image/png'), onStatus, onProgress);
-      return { blob, ext: 'png', note: 'фон удалён' };
+    if (MAGICK_OUT.includes(target)) return magickWrite(canvas, target, opts);
+    // MozJPEG / OxiPNG / libwebp: тот же вид, файл меньше; без «макс. КБ» (там нужен быстрый подбор встроенным кодировщиком)
+    if (auto && lossy && (target === 'jpg' || (target === 'webp' && CAN_WEBP))) return (await fitQuality(canvas, MIME[target], limit)).blob;
+    if (!opts.maxKB) {
+      const big = target === 'jpg' && w * h > 2e6; // на большом снимке плотный JPG — секунды
+      const b = (big && opts.quality >= 1 && await fullColorJpeg(canvas)) || await codecEncode(canvas, target, opts.quality, { fast: big });
+      // снимок экрана или рисунок без потерь: в JPG 100 % он бывает тяжелее исходного — берём 90 % с полным цветом
+      const less = b && auto && target === 'jpg' && b.size > limit ? await codecEncode(canvas, target, 0.9, { fast: big }) : null;
+      if (b) return less && less.size < b.size ? less : b;
+    }
+    else if (target === 'webp' && !CAN_WEBP) { // Safari: WEBP только через кодек — подбираем качество под «макс. КБ»
+      let b = null;
+      for (const q of [opts.quality || 0.9, 0.7, 0.5, 0.3]) { b = await codecEncode(canvas, target, q); if (!b || b.size <= opts.maxKB * 1024) break; }
+      if (b) return b;
     }
     return canvasToBlobMax(canvas, MIME[target], opts.quality, opts.maxKB);
   } finally {
@@ -531,7 +820,92 @@ async function convertImage(file, ext, target, opts, onProgress = () => {}, onSt
   }
 }
 
+/**
+ * Качество 100 % — «как в исходном, но не тяжелее его»: самое высокое качество, при котором файл не больше limit байт.
+ * Ниже 85 % не опускаемся (разница стала бы видна), поэтому результат бывает и больше limit.
+ */
+async function fitQuality(canvas, type, limit) {
+  let best = null;
+  // WEBP сжимается около секунды за проход — пробуем реже
+  for (const q of type === 'image/webp' ? [0.85, 0.93] : [0.85, 0.9, 0.95, 1]) {
+    const blob = await canvasToBlob(canvas, type, q);
+    if (best && blob.size > limit) break;
+    best = { blob, q };
+    if (blob.size > limit) break;
+  }
+  return best;
+}
+const LOSSY_IMG = ['jpg', 'webp', 'heic', 'avif', 'jp2', 'jxl']; // сжаты с потерями: качество выше исходного в них взять неоткуда
+
+/** JPG 100 % встроенным кодировщиком: в десятки раз быстрее MozJPEG при той же точности. Если браузер урезал цвет (4:2:0) — null */
+async function fullColorJpeg(canvas) {
+  const blob = await canvasToBlob(canvas, 'image/jpeg', 1);
+  const u8 = new Uint8Array(await blob.arrayBuffer());
+  for (let i = 2; i + 12 < u8.length && u8[i] === 0xFF; i += 2 + (u8[i + 2] << 8 | u8[i + 3])) {
+    if (u8[i + 1] >= 0xC0 && u8[i + 1] <= 0xC2) return u8[i + 9] === 3 && u8[i + 11] === 0x11 ? blob : null; // запись о яркости: 1×1 — цвет полный
+  }
+  return null;
+}
+
+// потоки с плотными кодировщиками (codecs.js); при любой ошибке — null, и работает встроенный кодировщик браузера
+const codecPool = []; // { worker, wait, chain, queued, idle }
+let codecSeq = 0;
+function codecClose(slot, msg) {
+  for (const p of slot.wait.values()) p.reject(new Error(msg));
+  slot.wait.clear();
+  if (slot.worker) slot.worker.terminate();
+  slot.worker = null;
+}
+/** extra.threads — сколько картинок можно сжимать одновременно (обычно одна); extra.fast — JPG вдвое быстрее, файл больше на несколько % */
+async function codecEncode(canvas, target, quality, extra = {}) {
+  const kind = { jpg: 'jpeg', webp: 'webp', png: 'png' }[target];
+  const area = canvas.width * canvas.height;
+  // OxiPNG на огромном снимке — десятки секунд; MozJPEG/WEBP — до 24 Мп
+  if (!kind || area > (kind === 'png' ? 12e6 : 24e6) || typeof Worker === 'undefined') return null;
+  const open = codecPool.slice(0, extra.threads || 1);
+  let slot = open.reduce((m, s) => (m && m.queued <= s.queued ? m : s), null);
+  if (!slot || (slot.queued && open.length < (extra.threads || 1))) {
+    slot = { worker: null, wait: new Map(), chain: Promise.resolve(), queued: 0, idle: 0 };
+    codecPool.push(slot);
+  }
+  slot.queued++;
+  clearTimeout(slot.idle); // поток не закрывается, пока есть задачи
+  try {
+    if (!slot.worker) {
+      slot.worker = new Worker('codecs.js', { type: 'module' });
+      slot.worker.onmessage = ({ data }) => {
+        const p = slot.wait.get(data.id);
+        if (!p) return;
+        slot.wait.delete(data.id);
+        if (data.error) p.reject(new Error(data.error)); else p.resolve(data.buf);
+      };
+      slot.worker.onerror = () => codecClose(slot, 'кодировщик не загрузился');
+    }
+    // в одном потоке задачи — по одной: таймер считается с момента отправки, а не пока ждёт очередь
+    const job = slot.chain.then(() => {
+      if (!slot.worker) throw new Error('кодировщик закрыт');
+      const img = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+      const id = ++codecSeq;
+      return new Promise((resolve, reject) => {
+        slot.wait.set(id, { resolve, reject });
+        slot.worker.postMessage({ id, kind, img, quality: quality || 0.9, gray: !!extra.gray, fast: !!extra.fast }, [img.data.buffer]);
+        setTimeout(() => { if (slot.wait.has(id)) codecClose(slot, 'кодировщик не ответил'); }, 60000);
+      });
+    });
+    slot.chain = job.catch(() => {});
+    return new Blob([await job], { type: MIME[target] });
+  } catch (e) {
+    console.warn('codecs.js:', e.message);
+    return null;
+  } finally {
+    // через 30 с без задач поток закрывается: память WebAssembly (сотни МБ после большого снимка) возвращается
+    if (!--slot.queued) { clearTimeout(slot.idle); slot.idle = setTimeout(() => { if (!slot.queued) codecClose(slot, 'кодировщик закрыт'); }, 30000); }
+  }
+}
+
 function canvasToBlob(canvas, type, quality) {
+  // WEBP 100 % браузер пишет «без потерь» своим быстрым кодировщиком — файл в сотни раз больше; 99 % на глаз то же
+  if (type === 'image/webp' && quality >= 1) quality = 0.99;
   return new Promise((resolve, reject) => {
     canvas.toBlob((b) => {
       if (!b) return reject(new Error('Не удалось создать изображение.'));
@@ -607,12 +981,28 @@ async function encodeGIF(frames, w, h, delayCs = 0) {
     transparent = palette.length;
     index = (r, g, b) => exact.get((r << 16) | (g << 8) | b);
   } else {
-    palette = [];
-    for (let r = 0; r < 6; r++) for (let g = 0; g < 7; g++) for (let b = 0; b < 6; b++) {
-      palette.push((Math.round(r * 51) << 16) | (Math.round(g * 42.5) << 8) | Math.round(b * 51));
+    // общая палитра из 255 цветов по выборке точек всех кадров (gifenc, MIT): без «ядовитых» цветов и полос
+    const G = await import(vendorUrl('npm/gifenc@1.0.3/dist/gifenc.esm.js'));
+    const total = frames.length * w * h, step = Math.max(1, Math.ceil(total / 600000));
+    const sample = new Uint8Array(Math.ceil(total / step) * 4);
+    let n = 0, s = 0;
+    for (const f of frames) {
+      const d = f.data;
+      for (let p = s; p < w * h; p += step) { const i = p * 4; if (d[i + 3] < 128) continue; sample[n++] = d[i]; sample[n++] = d[i + 1]; sample[n++] = d[i + 2]; sample[n++] = 255; }
+      s = (s + step - (w * h) % step) % step;
     }
-    transparent = 252;
-    index = (r, g, b) => Math.round(r / 51) * 42 + Math.round(g / 42.5) * 6 + Math.round(b / 51);
+    // slice, не subarray: gifenc читает весь буфер, хвост из нулей стал бы лишним чёрным цветом
+    const pal = n ? G.quantize(sample.slice(0, n), 255, { format: 'rgb565' }) : [[0, 0, 0]];
+    palette = pal.map(([r, g, b]) => (r << 16) | (g << 8) | b);
+    transparent = palette.length;
+    // ближайший цвет палитры с запоминанием по 15-битному цвету: быстро и на больших кадрах
+    const memo = new Int16Array(32768).fill(-1);
+    index = (r, g, b) => {
+      const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+      let k = memo[key];
+      if (k < 0) k = memo[key] = G.nearestColorIndex(pal, [r, g, b]);
+      return k;
+    };
   }
   palette.push(0); // место под прозрачный цвет
   let size = 2;
@@ -713,11 +1103,44 @@ async function createImagePdf() {
       newPage(place.pw, place.ph);
       pdf.addImage(u8, 'JPEG', place.x, place.y, place.w, place.h, undefined, 'NONE');
     },
+    addPng(u8, place) {
+      newPage(place.pw, place.ph);
+      pdf.addImage(u8, 'PNG', place.x, place.y, place.w, place.h, undefined, 'FAST');
+    },
     blob() {
       if (!pdf) throw new Error('Нет страниц для PDF.');
       return pdf.output('blob');
     },
   };
+}
+
+/** Комикс CBZ (ZIP с картинками страниц) → PDF: страница на картинку, в порядке номеров, JPEG без перекодирования */
+async function comicToPdf(file, onProgress) {
+  await loadLib('jszip');
+  const zip = await JSZip.loadAsync(file);
+  const pages = Object.values(zip.files)
+    .filter((e) => !e.dir && /\.(jpe?g|png|webp|gif|bmp|avif)$/i.test(e.name) && !/(^|\/)(__MACOSX\/|\.)/.test(e.name))
+    .sort((a, b) => a.name.localeCompare(b.name, 'ru', { numeric: true, sensitivity: 'base' }));
+  if (!pages.length) throw new Error('В комиксе нет картинок страниц.');
+  const pdf = await createImagePdf();
+  for (let i = 0; i < pages.length; i++) {
+    const u8 = await pages[i].async('uint8array');
+    const j = jpegInfo(u8);
+    if (j && j.orient === 1 && j.comps === 3 && j.w && j.h) {
+      pdf.addJpeg(u8, j.w, j.h, { pw: j.w * 0.75, ph: j.h * 0.75, x: 0, y: 0, w: j.w * 0.75, h: j.h * 0.75 });
+    } else {
+      const bmp = await createImageBitmap(new Blob([u8]), { imageOrientation: 'from-image' }).catch(() => null);
+      if (!bmp) continue; // повреждённая или неподдерживаемая картинка — страница пропускается
+      const c = document.createElement('canvas');
+      c.width = bmp.width; c.height = bmp.height;
+      const g = c.getContext('2d');
+      g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); // прозрачный PNG — на белом
+      g.drawImage(bmp, 0, 0); bmp.close();
+      pdf.add(c, 0.9);
+    }
+    onProgress((i + 1) / pages.length);
+  }
+  return pdf.blob();
 }
 
 async function toPngDataUrl(src) {
@@ -762,7 +1185,8 @@ function parseCSV(text, delim) {
   if (field !== '' || row.length) { row.push(field); rows.push(row); }
   const data = rows.filter((r) => r.some((x) => x !== ''));
   if (!data.length) return [];
-  const header = data[0].map((h, i) => h.trim() || `Колонка${i + 1}`);
+  const seen = new Set(); // одинаковые названия столбцов («Сумма», «Сумма») — иначе второй затрёт первый
+  const header = data[0].map((h, i) => { const b = h.trim() || `Колонка${i + 1}`; let n = b; for (let q = 2; seen.has(n); q++) n = `${b}_${q}`; seen.add(n); return n; });
   return data.slice(1).map((r) => Object.fromEntries(header.map((h, i) => [h, r[i] ?? ''])));
 }
 
@@ -802,16 +1226,29 @@ function parseXML(text) {
 
 /** Таблица(ы): { sheets: [{ name, rows }], raw } — у книг Excel листов может быть несколько. */
 const NUM_CELLS = Symbol('числовые ячейки строки');
+// книги, которые читает SheetJS (Numbers — Apple, ET — WPS, DBF — базы dBase/1С, FODS — плоский OpenDocument)
+const SHEETS = ['xlsx', 'xls', 'ods', 'xlsm', 'xlsb', 'numbers', 'fods', 'dbf', 'et', 'xltx', 'xltm', 'slk', 'sylk', 'dif', 'wk1', 'wk3', 'wks', 'qpw'];
 async function parseData(file, ext) {
-  if (['xlsx', 'xls', 'ods'].includes(ext)) {
+  if (SHEETS.includes(ext)) {
     await loadLib('xlsx');
     const buf = await file.arrayBuffer();
     // XLSX и ODS — это ZIP-архивы: без подписи «PK» файл повреждён или переименован из другого формата
     const h = new Uint8Array(buf, 0, Math.min(4, buf.byteLength));
-    if (ext !== 'xls' && !(h[0] === 0x50 && h[1] === 0x4B)) throw new Error(`Файл повреждён или это не настоящая таблица ${ext.toUpperCase()}.`);
-    const wb = XLSX.read(buf, { type: 'array', cellDates: true, dateNF: 'dd.mm.yyyy' });
+    if (['xlsx', 'ods', 'xlsm', 'xlsb', 'xltx', 'xltm'].includes(ext) && !(h[0] === 0x50 && h[1] === 0x4B)) throw new Error(`Файл повреждён или это не настоящая таблица ${ext.toUpperCase()}.`);
+    const wb = await readSheetBook(file, ext, { cellDates: true, dateNF: 'dd\\.mm\\.yyyy' });
     const sheets = wb.SheetNames.map((name) => {
-      const rows = XLSX.utils.sheet_to_json(wb.Sheets[name], { defval: '', raw: false, dateNF: 'dd.mm.yyyy' });
+      // sheet_to_json обходит каждую клетку диапазона: сужаем его до настоящих ячеек, а «ячейки по углам листа»
+      // (миллиарды пустых клеток) не разбираем — иначе страница зависает
+      const ws = wb.Sheets[name];
+      if (ws && ws['!ref']) {
+        let r1 = -1, c1 = -1;
+        for (const a in ws) { if (a[0] === '!') continue; const d = XLSX.utils.decode_cell(a); if (d.r > r1) r1 = d.r; if (d.c > c1) c1 = d.c; }
+        const rg = XLSX.utils.decode_range(ws['!ref']);
+        rg.e.r = Math.min(rg.e.r, Math.max(r1, rg.s.r)); rg.e.c = Math.min(rg.e.c, Math.max(c1, rg.s.c));
+        ws['!ref'] = XLSX.utils.encode_range(rg);
+        if ((rg.e.r - rg.s.r + 1) * (rg.e.c - rg.s.c + 1) > (IS_PHONE ? 4e6 : 2e7)) throw new Error(`Лист «${name}» слишком большой: в нём миллионы пустых клеток между данными.`);
+      }
+      const rows = XLSX.utils.sheet_to_json(wb.Sheets[name], { defval: '', raw: false, dateNF: 'dd\\.mm\\.yyyy' });
       // какие ячейки — числа (текст «1.10» в CSV с «;» менять нельзя, число — нужно)
       XLSX.utils.sheet_to_json(wb.Sheets[name], { defval: '', raw: true }).forEach((r, i) => {
         if (rows[i]) Object.defineProperty(rows[i], NUM_CELLS, { value: new Set(Object.keys(r).filter((k) => typeof r[k] === 'number')) });
@@ -966,11 +1403,18 @@ async function convertData(file, ext, target, opts = {}) {
   let text;
 
   // XLSX → PDF: вёрстка как в Excel (ширины, объединения, границы, заливка, шрифты)
-  if (ext === 'xlsx' && target === 'pdf' && typeof xlsxToPdf === 'function') {
+  // (XLSM, XLTX, XLTM устроены так же; огромные листы — сразу простой таблицей ниже, вёрстка шла бы минутами)
+  if (['xlsx', 'xlsm', 'xltx', 'xltm'].includes(ext) && target === 'pdf' && typeof xlsxToPdf === 'function' && list.reduce((n, sh) => n + sh.rows.length, 0) <= 20000) {
     try {
       const { blob, skipped } = await xlsxToPdf(file, () => {});
-      return skipped ? { blob, ext: 'pdf', warn: '⚠ диаграммы и картинки листа не перенесены' } : blob;
+      return skipped ? { blob, ext: 'pdf', warn: '⚠ часть рисунков листа не перенесена (фигуры, картинки редких форматов)' } : blob;
     } catch (e) { console.warn('Вёрстка XLSX не удалась, делаю простую таблицу:', e); }
+  }
+
+  // таблица → картинка: сначала PDF, затем его страницы
+  if (target === 'png' || target === 'jpg') {
+    const pdf = await convertData(file, ext, 'pdf', opts);
+    return pagesToImages(new File([pdf.blob || pdf], `${title}.pdf`), 'pdf', target, opts, () => {}, () => {});
   }
 
   // большие таблицы → PDF напрямую (тысячи строк универсальная вёрстка собирает минутами)
@@ -1021,9 +1465,9 @@ async function convertData(file, ext, target, opts = {}) {
     case 'md':
       text = list.map((s) => (many ? `## ${s.name}\n\n` : '') + mdTable(s.rows)).join('\n');
       break;
-    case 'xlsx': case 'ods': case 'xls': {
+    case 'xlsx': case 'ods': case 'xls': case 'xlsb': case 'fods': case 'dbf': case 'slk': case 'dif': {
       // Excel/OpenDocument → другая таблица: книга целиком (формулы, объединения, листы)
-      if (['xlsx', 'xls', 'ods'].includes(ext)) return spreadsheetToSpreadsheet(file, target);
+      if (SHEETS.includes(ext)) return spreadsheetToSpreadsheet(file, target);
       await loadLib('xlsx');
       const wb = XLSX.utils.book_new();
       for (const s of sheets) {
@@ -1036,7 +1480,8 @@ async function convertData(file, ext, target, opts = {}) {
         });
         XLSX.utils.book_append_sheet(wb, ws, name);
       }
-      return new Blob([XLSX.write(wb, { type: 'array', bookType: target === 'xls' ? 'biff8' : target })], { type: MIME[target] });
+      if (target === 'dbf') dbfHeaders(wb);
+      return new Blob([writeSheetBook(wb, { xls: 'biff8', slk: 'sylk' }[target] || target, { codepage: 1251 })], { type: MIME[target] || 'application/octet-stream' });
     }
   }
   return new Blob([text], { type: MIME[target] });
@@ -1046,18 +1491,44 @@ async function convertData(file, ext, target, opts = {}) {
 
 let ocrWorkerPromise = null;
 let ocrLogger = null;
+// нужен только текст: без hOCR, TSV и дерева букв распознаватель и страница работают заметно быстрее
+const OCR_TEXT_ONLY = { text: true, blocks: true, hocr: false, tsv: false }; // blocks — места строк, по времени бесплатно
 function createOcrWorker(log = true) {
   return (async () => {
     await loadLib('tesseract');
-    return Tesseract.createWorker(['rus', 'eng'], 1, {
+    const w = await Tesseract.createWorker(['rus', 'eng'], 1, {
       logger: log ? (m) => ocrLogger && ocrLogger(m) : () => {},
-      workerPath: vendorUrl('npm/tesseract.js@5.1.1/dist/worker.min.js'),
-      corePath: vendorUrl('npm/tesseract.js-core@5.1.1'),
+      workerPath: vendorUrl('npm/tesseract.js@7.0.0/dist/worker.min.js'),
+      corePath: vendorUrl('npm/tesseract.js-core@7.0.0'),
       langPath: vendorUrl('tessdata'),
     });
+    // разбор страницы «авто»: колонки скана читаются по очереди, а не строка левой + строка правой
+    await w.setParameters({ tessedit_pageseg_mode: '3' });
+    // учёт работы: распознаватели держат сотни МБ — после 2 минут простоя закрываем все
+    const rec = w.recognize.bind(w);
+    // картинка передаётся серой и несжатой: распознаватель всё равно работает с яркостью, а сжатие в PNG и обратно — лишнее время
+    w.recognize = async (img, ...a) => { ocrBusy++; clearTimeout(ocrIdle); try { return await rec(img instanceof HTMLCanvasElement ? grayPgm(img) : img, ...a); } finally { ocrBusy--; ocrIdleLater(); } };
+    ocrIdleLater();
+    return w;
   })();
 }
+/** Холст → серая картинка PGM */
+function grayPgm(canvas) {
+  const { w, h, lum } = canvasLum(canvas);
+  return new Blob([`P5\n${w} ${h}\n255\n`, lum]);
+}
+let ocrBusy = 0, ocrIdle = null;
+function ocrIdleLater() {
+  clearTimeout(ocrIdle);
+  ocrIdle = setTimeout(async () => {
+    if (ocrBusy) return;
+    const all = [ocrWorkerPromise, ...ocrExtraWorkers];
+    ocrWorkerPromise = null; ocrExtraWorkers.length = 0;
+    for (const p of all) if (p) p.then((w) => w && w.terminate()).catch(() => {});
+  }, 120000);
+}
 function getOcrWorker() {
+  ocrIdleLater(); // взяли распознаватель — отсчёт простоя заново
   if (!ocrWorkerPromise) {
     ocrWorkerPromise = createOcrWorker().catch((e) => {
       ocrWorkerPromise = null;
@@ -1068,7 +1539,7 @@ function getOcrWorker() {
 }
 
 /* Многостраничные сканы: несколько распознавателей работают одновременно (по ядрам процессора) */
-const OCR_POOL_SIZE = IS_IOS ? 1 : Math.max(1, Math.min(4, Math.floor((navigator.hardwareConcurrency || 2) / 2)));
+const OCR_POOL_SIZE = IS_IOS ? 1 : Math.max(1, Math.min(IS_PHONE ? 2 : 4, Math.floor((navigator.hardwareConcurrency || 2) / 2)));
 const ocrExtraWorkers = [];
 async function ocrRunner(pagesNeeded = 2) {
   const want = Math.min(OCR_POOL_SIZE, Math.max(1, pagesNeeded));
@@ -1096,25 +1567,38 @@ async function ocrRunner(pagesNeeded = 2) {
 
 /** Упорядоченная параллельная обработка: submit(i, promise) и flush по порядку; в работе не больше limit задач */
 function orderedPipe(limit, onReady) {
-  const pending = new Map();
-  let next = 0;
-  const flush = async () => {
-    while (pending.has(next)) {
-      const v = await pending.get(next);
-      pending.delete(next);
-      await onReady(next, v);
-      next++;
-    }
+  const pending = new Map(), settled = new Set();
+  let next = 0, chain = Promise.resolve();
+  // выдаёт по порядку только уже готовые результаты: submit не ждёт первую страницу,
+  // поэтому распознаватели работают одновременно (раньше страницы шли строго по одной)
+  const flush = () => {
+    chain = chain.then(async () => {
+      while (pending.has(next) && settled.has(next)) {
+        const v = await pending.get(next);
+        pending.delete(next); settled.delete(next);
+        await onReady(next, v);
+        next++;
+      }
+    });
+    return chain;
+  };
+  const add = (i, promise) => {
+    pending.set(i, promise);
+    const mark = () => { settled.add(i); flush().catch(() => {}); }; // ошибку покажут submit/done
+    promise.then(mark, mark);
+  };
+  const waitHead = async () => {
+    if (!pending.has(next)) throw new Error('Внутренняя ошибка очереди страниц.'); // пропуск номера — иначе вечное ожидание
+    await pending.get(next).catch(() => {}); await flush();
   };
   return {
     async submit(i, promise) {
-      promise.catch(() => {}); // ошибку покажет flush
-      pending.set(i, promise);
-      while (pending.size > limit) { await pending.get(next); await flush(); }
-      await flush();
+      add(i, promise);
+      while (pending.size > limit) await waitHead();
+      await chain; // уже случившаяся ошибка — сразу
     },
-    skip(i, value) { pending.set(i, Promise.resolve(value)); },
-    async done() { while (pending.size) { await pending.get(next); await flush(); } },
+    skip(i, value) { add(i, Promise.resolve(value)); },
+    async done() { while (pending.size) await waitHead(); await chain; },
   };
 }
 
@@ -1123,8 +1607,8 @@ async function ocrCanvas(canvas, onStatus, onFraction) {
   const worker = await getOcrWorker();
   ocrLogger = (m) => { if (m.status === 'recognizing text') onFraction(m.progress); };
   try {
-    const { data } = await worker.recognize(canvas);
-    return data.text;
+    const { data } = await worker.recognize(canvas, {}, OCR_TEXT_ONLY);
+    return ocrPageText(data);
   } finally {
     ocrLogger = null;
   }
@@ -1138,7 +1622,7 @@ async function addScanPage(out, font, c, worker, size, onFrac = () => {}, preDat
   let data = preData;
   if (worker && !data) {
     ocrLogger = (m) => { if (m.status === 'recognizing text') onFrac(m.progress); };
-    try { ({ data } = await worker.recognize(c, {}, { text: true, blocks: true })); } finally { ocrLogger = null; }
+    try { ({ data } = await worker.recognize(c, {}, { text: true, blocks: true, hocr: false, tsv: false })); } finally { ocrLogger = null; }
   }
   const wPt = size ? size.width : 595.28, hPt = size ? size.height : wPt * c.height / c.width;
   const k = wPt / c.width;
@@ -1174,7 +1658,7 @@ async function searchablePdf(file, ext, onProgress, onStatus) {
   // источники страниц: { canvas(), wPt, hPt, keep }
   const pages = [];
   if (ext === 'pdf' || ext === 'djvu') {
-    for await (const pg of pagesOf(file, ext)) pages.push(pg);
+    for await (const pg of pagesOf(file, ext, { keepOpen: true })) pages.push(pg);
   } else if (ext === 'tiff') {
     for (const c of await tiffCanvases(file)) pages.push({ canvas: () => c });
   } else {
@@ -1188,9 +1672,10 @@ async function searchablePdf(file, ext, onProgress, onStatus) {
     URL.revokeObjectURL(url);
     pages.push({ canvas: () => c });
   }
+  let recognized = 0, doneCount = 0;
+  try { // документ pdf.js открыт до конца (keepOpen) — закрываем и при ошибке
   const need = pages.filter((pg) => !(srcDoc && pg.text && pg.text.replace(/\s/g, '').length >= 10)).length;
   const runner = need ? await ocrRunner(need) : null;
-  let recognized = 0, doneCount = 0;
   // страницы распознаются параллельно, а в PDF добавляются строго по порядку
   const pipe = orderedPipe(runner ? runner.size + 1 : 1, async (i, v) => {
     if (v.copy) { const [copy] = await out.copyPages(srcDoc, [i]); out.addPage(copy); }
@@ -1204,10 +1689,14 @@ async function searchablePdf(file, ext, onProgress, onStatus) {
     if (srcDoc && pg.text && pg.text.replace(/\s/g, '').length >= 10) { pipe.skip(i, { copy: true }); continue; }
     const c = await pg.canvas();
     // размер страницы: как у исходного PDF, иначе A4 по ширине картинки
-    const size = srcDoc ? srcDoc.getPage(i).getSize() : null;
-    await pipe.submit(i, runner.run((w) => w.recognize(c, {}, { text: true, blocks: true })).then(({ data }) => ({ c, size, data })));
+    // ширина листа с учётом поворота (/Rotate): картинку pdf.js рисует уже повёрнутой
+    const size = srcDoc ? (pg.pageW ? { width: pg.pageW, height: pg.pageW * c.height / c.width } : srcDoc.getPage(i).getSize()) : null;
+    await pipe.submit(i, runner.run((w) => w.recognize(c, {}, { text: true, blocks: true, hocr: false, tsv: false })).then(({ data }) => ({ c, size, data })));
   }
   await pipe.done();
+  } finally {
+    if (pages[0] && pages[0].closeDoc) pages[0].closeDoc();
+  }
   out.setProducer('BullConvert');
   const bytes = await out.save();
   return { blob: new Blob([bytes], { type: 'application/pdf' }), ext: 'pdf', note: recognized ? `распознано стр.: ${recognized}` : 'текст уже был' };
@@ -1215,13 +1704,147 @@ async function searchablePdf(file, ext, onProgress, onStatus) {
 
 /* ======================= Страницы PDF и DjVu ======================= */
 
-async function getPdfJs() {
-  await loadLib('pdfjs');
-  if (!pdfjsLib.GlobalWorkerOptions.workerSrc) {
-    const code = await (await fetch(CDN.pdfjsWorker)).text();
-    pdfjsLib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+let pdfJsReady = null;
+function getPdfJs() {
+  if (!pdfJsReady) {
+    pdfJsReady = loadPdfJs();
+    pdfJsReady.catch(() => { pdfJsReady = null; });
   }
-  return pdfjsLib;
+  return pdfJsReady;
+}
+
+/**
+ * Выполняется внутри потока pdf.js (передаётся туда текстом, поэтому не обращается ни к чему снаружи).
+ * Скан из маленькой картинки и огромной маски букв (1 бит на точку) → out: RGBA w×h, каждая точка — среднее своего квадрата.
+ * pdf.js перебирает маску по одной точке; она почти вся пустая, поэтому пустое пропускаем байтами. Результат тот же.
+ * false — случай другой, считает pdf.js.
+ */
+async function pdfMaskedScan(pic, out, w, h) {
+  const { mask, width: pw, height: ph, drawWidth: mw, drawHeight: mh, numComps, bpc } = pic;
+  if (pic.smask || !mask || Array.isArray(mask) || mask.bpc !== 1 || mask.numComps !== 1 || mask.width !== mw || mask.height !== mh) return false;
+  if (pw * ph > 4e6 || w * 2 > mw || h * 2 > mh || mw > w * 7) return false;
+  const picLine = (pw * numComps * bpc + 7) >> 3, line = (mw + 7) >> 3;
+  const bytes = await pic.getImageBytes(ph * picLine, { internal: true });
+  const rows = Math.min(h, (bytes.length / picLine * h / ph) | 0);
+  const comps = pic.getComponents(bytes);
+  if (pic.needsDecode) pic.decodeBuffer(comps);
+  const rgb = new Uint8ClampedArray(pw * ph * 3);
+  pic.colorSpace.fillRgb(rgb, pw, ph, pw, ph, ph, bpc, comps, 0);
+  const bits = await mask.getImageBytes(mh * line, { internal: true });
+  const flip = mask.needsDecode ? 0 : 255; // после flip единица — точка видна
+  const colX = new Uint32Array(mw), edge = new Uint32Array(w + 1);
+  for (let x = 0; x < mw; x++) colX[x] = 3 * Math.floor(x * pw / mw);
+  for (let x = 0; x <= w; x++) edge[x] = Math.floor(x * mw / w);
+  const any = new Uint8Array(line); // есть ли видимые точки в этом байте хотя бы в одной строке квадрата
+  for (let y = 0; y < rows; y++) {
+    const y0 = Math.floor(y * mh / h), y1 = Math.floor((y + 1) * mh / h);
+    any.fill(0);
+    for (let q = y0; q < y1; q++) for (let b = 0, o = q * line; b < line; b++, o++) any[b] |= bits[o] ^ flip;
+    for (let x = 0; x < w; x++) {
+      const x0 = edge[x], x1 = edge[x + 1];
+      if (!any[x0 >> 3] && !any[(x1 - 1) >> 3]) continue; // квадрат уже байта — двух концов достаточно
+      let n = 0, r = 0, g = 0, b = 0;
+      for (let q = y0; q < y1; q++) {
+        const o = q * line, base = Math.floor(q * ph / mh) * pw * 3;
+        for (let c = x0; c < x1; c++) {
+          if (!((bits[o + (c >> 3)] ^ flip) & (128 >> (c & 7)))) continue;
+          const t = base + colX[c];
+          n++; r += rgb[t]; g += rgb[t + 1]; b += rgb[t + 2];
+        }
+      }
+      if (!n) continue;
+      const o = (y * w + x) * 4;
+      out[o] = r / n; out[o + 1] = g / n; out[o + 2] = b / n; out[o + 3] = 255 * n / ((y1 - y0) * (x1 - x0));
+    }
+  }
+  return true;
+}
+
+async function loadPdfJs() {
+  let lib, worker = CDN.pdfjsWorker;
+  try { lib = adaptPdfJs(await import(new URL(CDN.pdfjs, location.href).href)); }
+  catch (e) {
+    console.warn('pdf.js: старый браузер или нет связи, беру прежнюю версию', e);
+    await loadLib('pdfjsOld');
+    lib = window.pdfjsLib; worker = CDN.pdfjsOldWorker;
+  }
+  const res = await fetch(worker);
+  if (!res.ok) throw new Error('Не удалось загрузить библиотеку «pdfjs». Обновите страницу.');
+  // уменьшение скана с маской букв — нашим быстрым способом; в другой версии pdf.js этого места нет, и всё работает как в ней
+  const slow = 'async _fillDownscaledRgba(e,t,n){', code = await res.text();
+  const parts = code.includes(slow) ? [code.replace(slow, slow + 'if(await pdfMaskedScan(this,e,t,n).catch(()=>false))return;'), '\n', pdfMaskedScan.toString()] : [code];
+  lib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(new Blob(parts, { type: 'text/javascript' }));
+  window.pdfjsLib = lib;
+  return lib;
+}
+
+/**
+ * Новая pdf.js отдаёт контуры и цвета страницы в другом виде. Чтобы разбор таблиц, линий и заливок
+ * был один для обеих версий, список операций приводится к прежнему виду.
+ */
+function adaptPdfJs(lib) {
+  const ready = new WeakMap(); // список операций pdf.js → приведённый
+  const adaptPage = (page) => {
+    const proto = Object.getPrototypeOf(page);
+    if (proto.bcAdapted) return page;
+    const original = proto.getOperatorList;
+    proto.getOperatorList = async function (opt) {
+      const ops = await original.call(this, opt);
+      if (!ready.has(ops)) ready.set(ops, pdfOpsAsBefore(ops, lib.OPS));
+      return ready.get(ops);
+    };
+    proto.bcAdapted = true;
+    return page;
+  };
+  const adaptDoc = (doc, task) => {
+    const getPage = doc.getPage.bind(doc);
+    doc.getPage = (n) => getPage(n).then(adaptPage);
+    doc.destroy = () => task.destroy();
+    return doc;
+  };
+  const getDocument = (src) => {
+    const task = lib.getDocument(src);
+    return { promise: task.promise.then((doc) => adaptDoc(doc, task)), destroy: () => task.destroy() };
+  };
+  return { OPS: lib.OPS, Util: lib.Util, GlobalWorkerOptions: lib.GlobalWorkerOptions, PDFDataRangeTransport: lib.PDFDataRangeTransport, getDocument };
+}
+
+/** Контур новой pdf.js — числа подряд: 0 — начало, 1 — отрезок, 2 — кривая, 3 — квадратичная кривая, 4 — замкнуть */
+function pdfOpsAsBefore(ops, OPS) {
+  const fnArray = [], argsArray = [];
+  const add = (f, a) => { fnArray.push(f); argsArray.push(a); };
+  for (let i = 0; i < ops.fnArray.length; i++) {
+    const f = ops.fnArray[i], a = ops.argsArray[i];
+    if (f === OPS.setFillRGBColor && a && /^#[\da-f]{6}$/i.test(a[0])) {
+      add(f, [1, 3, 5].map((k) => parseInt(a[0].slice(k, k + 2), 16)));
+    } else if (f === OPS.constructPath) {
+      const [paint, data] = a, d = data && data[0];
+      if (d && typeof d.length === 'number') add(f, pdfPathAsBefore(d, OPS));
+      add(paint, null);
+    } else add(f, a);
+  }
+  return { fnArray, argsArray, lastChunk: ops.lastChunk };
+}
+
+function pdfPathAsBefore(d, OPS) {
+  const sub = [], coords = [];
+  for (let i = 0; i < d.length;) {
+    // четыре угла со сторонами вдоль осей и замыкание — прямоугольник
+    if (d[i] === 0 && d[i + 3] === 1 && d[i + 6] === 1 && d[i + 9] === 1 && d[i + 12] === 4) {
+      const [x0, y0, x1, y1, x2, y2, x3, y3] = [1, 2, 4, 5, 7, 8, 10, 11].map((k) => d[i + k]);
+      if ((y0 === y1 && x1 === x2 && y2 === y3 && x3 === x0) || (x0 === x1 && y1 === y2 && x2 === x3 && y3 === y0)) {
+        sub.push(OPS.rectangle); coords.push(x0, y0, x2 - x0, y2 - y0);
+        i += 13;
+        continue;
+      }
+    }
+    const op = d[i++];
+    if (op === 4) { sub.push(OPS.closePath); continue; }
+    const n = op === 2 ? 6 : op === 3 ? 4 : 2;
+    sub.push(op === 0 ? OPS.moveTo : op === 1 ? OPS.lineTo : op === 2 ? OPS.curveTo : OPS.curveTo2);
+    for (let k = 0; k < n; k++) coords.push(d[i++]);
+  }
+  return [sub, coords];
 }
 
 async function renderPdfPage(page, targetWidth) {
@@ -1240,6 +1863,52 @@ async function renderPdfPage(page, targetWidth) {
   return canvas;
 }
 
+/** Часть страницы (m — рамка в pt от верхнего левого угла) в масштабе k: фото в родном размере, со всем, что нарисовано поверх */
+async function renderPdfRegion(page, m, k) {
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(m.w * k)); canvas.height = Math.max(1, Math.round(m.h * k));
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  await page.render({ canvasContext: ctx, viewport: page.getViewport({ scale: k, offsetX: -m.x * k, offsetY: -m.y * k }), intent: 'print' }).promise;
+  return canvas;
+}
+
+/** Картинки страниц для DOCX — отдельными файлами: сотни фото одной строкой HTML не помещаются в память браузера */
+function stashImages(html, images) {
+  if (!images) return html;
+  return html.replace(/src="data:(image\/(?:png|jpeg));base64,([^"]*)"/g, (_, type, b64) => stashImage(new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], { type }), images));
+}
+/** Фото страницы PDF → атрибут для <img>. 0,95: на глаз как исходное; при 1,0 файл Word стал бы больше самого PDF */
+async function pdfPhotoSrc(canvas, images) {
+  const type = canvas.width * canvas.height > 400000 ? 'image/jpeg' : 'image/png';
+  return images ? stashImage(await canvasToBlob(canvas, type, 0.95), images) : `src="${canvas.toDataURL(type, 0.9)}"`;
+}
+/** Фото документа вместе тяжелее исходного файла (из-за 95 %) — пересохраняем их чуть плотнее */
+async function lightenImages(images, limit) {
+  let sum = 0;
+  for (const b of images.values()) sum += b.size;
+  if (sum <= limit) return;
+  for (const [id, b] of images) {
+    if (b.type !== 'image/jpeg' || b.size < 30000) continue;
+    try {
+      const im = await createImageBitmap(b), c = document.createElement('canvas');
+      c.width = im.width; c.height = im.height; c.getContext('2d').drawImage(im, 0, 0); im.close();
+      const less = await canvasToBlob(c, 'image/jpeg', 0.88);
+      c.width = c.height = 0;
+      if (less.size < b.size) images.set(id, less);
+    } catch { /* остаётся как было */ }
+  }
+}
+function stashImage(blob, images) {
+  const id = 'p' + (images.size + 1);
+  images.set(id, blob);
+  return `data-bcimg="${id}"`;
+}
+
+/** Ширина рисования страницы из одних картинок: не подробнее их самих, но и не мельче 1000 точек */
+const nativeWidth = (page, native, width) => (native ? Math.min(width, Math.max(1000, Math.round(page.getViewport({ scale: 1 }).width * native))) : width);
+
 /** Отрисовка страницы-скана на холст, из которого потом читаются пиксели (таблицы, рисунки) */
 async function renderPdfPageOps(page, targetWidth) {
   const base = page.getViewport({ scale: 1 });
@@ -1256,6 +1925,34 @@ async function renderPdfPageOps(page, targetWidth) {
 
 const pageText = (content) => { let text = ''; for (const it of content.items) text += it.str + (it.hasEOL ? '\n' : ''); return text; };
 
+/** Текст страницы PDF вместе с тем, что вписано в поля анкеты и в текстовые пометки: pdf.js отдаёт их отдельно */
+async function pdfText(page) {
+  const tc = await page.getTextContent();
+  let notes = [];
+  try { notes = await page.getAnnotations(); } catch { /* пометки не прочитались — остаётся сам текст */ }
+  const items = [], font = 'bc-field';
+  for (const a of notes) {
+    if (a.hidden || a.password || (a.annotationFlags & 2)) continue;
+    let v = '';
+    if (a.subtype === 'Widget' && (a.fieldType === 'Tx' || a.fieldType === 'Ch')) v = [].concat(a.fieldValue ?? '').join(', ');
+    else if (a.subtype === 'FreeText') v = (a.contentsObj && a.contentsObj.str) || '';
+    const lines = String(v).split(/\r\n?|\n/).map((t) => t.trim());
+    if (!lines.some(Boolean)) continue;
+    const [x0, y0, x1, y1] = a.rect, turn = ((page.rotate % 360) + 360) % 360, side = turn % 180 !== 0;
+    const w = side ? y1 - y0 : x1 - x0, h = side ? x1 - x0 : y1 - y0;
+    const size = Math.max(4, (a.defaultAppearanceData && a.defaultAppearanceData.fontSize) || Math.min(12, h / lines.length * 0.7));
+    lines.forEach((str, i) => {
+      if (!str) return;
+      const up = (lines.length > 1 ? h - size * (1.2 * i + 1) : (h - size) / 2) + size * 0.22; // от низа поля до строки
+      const at = { 0: [size, 0, 0, size, x0 + 2, y0 + up], 90: [0, size, -size, 0, x1 - up, y0 + 2], 180: [-size, 0, 0, -size, x1 - 2, y1 - up], 270: [0, -size, size, 0, x0 + up, y1 - 2] }[turn];
+      items.push({ str, dir: 'ltr', transform: at, width: Math.min(w, str.length * size * 0.5), height: size, fontName: font, hasEOL: true });
+    });
+  }
+  if (!items.length) return tc;
+  return { ...tc, items: [...tc.items, { str: '', dir: 'ltr', transform: items[0].transform, width: 0, height: 0, fontName: font, hasEOL: true }, ...items],
+    styles: { ...tc.styles, [font]: { fontFamily: 'sans-serif', ascent: 0.9, descent: -0.2, vertical: false } } };
+}
+
 /**
  * Перебор страниц PDF: { index, total, canvas(), text, html() }.
  * parallel: разметка страниц (html) готовится заранее в нескольких потоках pdf.js —
@@ -1263,51 +1960,110 @@ const pageText = (content) => { let text = ''; for (const it of content.items) t
  */
 async function* pdfPages(file, width = 1700, opt = {}) {
   const pdfjs = await getPdfJs();
-  const data = new Uint8Array(await file.arrayBuffer());
-  const open = () => pdfjs.getDocument({ data: data.slice(), ...PDFJS_OPTS() }).promise;
+  const lim = (typeof PERF_CONFIG !== 'undefined' && PERF_CONFIG.pdfReadThreads) || { reserveCores: 1, maxDesktop: 2, maxPhone: 2, maxPhoneBigFile: 1, bigFileMB: 50 };
+  // большой файл каждый поток читает с диска сам и только нужными кусками; небольшой — своя копия в памяти
+  const big = file.size > lim.bigFileMB * 1048576;
+  const data = big ? null : new Uint8Array(await file.arrayBuffer());
+  // файл перестал читаться (удалён, флешка вынута) — ошибка сразу, иначе pdf.js ждал бы кусок вечно
+  let broken = null;
+  const waiting = new Set();
+  const fail = (e) => { broken = broken || Object.assign(e, { fileLost: true }); for (const rej of waiting) rej(broken); waiting.clear(); };
+  const guard = (p) => (!big ? p : new Promise((res, rej) => {
+    if (broken) { p.catch(() => {}); rej(broken); return; }
+    waiting.add(rej);
+    p.then(res, rej).finally(() => waiting.delete(rej));
+  }));
+  const open = async (extra) => {
+    if (!big) return pdfjs.getDocument({ data: data.slice(), ...PDFJS_OPTS(), ...extra }).promise;
+    const range = new pdfjs.PDFDataRangeTransport(file.size, null);
+    range.requestDataRange = (a, b) => file.slice(a, b).arrayBuffer().then((buf) => range.onDataRange(a, new Uint8Array(buf)))
+      .catch(() => fail(new Error('Файл перестал читаться: он перемещён, удалён или диск отключён. Добавьте его заново.')));
+    const task = pdfjs.getDocument({ range, rangeChunkSize: 1 << 18, disableAutoFetch: true, disableStream: true, ...PDFJS_OPTS(), ...extra });
+    try { return await guard(task.promise); }
+    catch (e) { task.destroy().catch(() => {}); throw e; } // поток не остаётся висеть
+  };
   const pdf = await open();
   const n = pdf.numPages;
-  const K = opt.parallel && n > 3 ? Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1)) : 1;
-  const docs = [{ pdf, state: {} }];
+  const most = IS_PHONE ? (big ? lim.maxPhoneBigFile : lim.maxPhone) : lim.maxDesktop;
+  // opt.draw — нужны только картинки страниц: текст не разбираем; на телефоне рисуем не больше двух сразу (память)
+  const K = (opt.parallel || opt.draw) && n > 3 && !IS_IOS ? Math.max(1, Math.min(opt.draw && IS_PHONE ? 2 : most, (navigator.hardwareConcurrency || 2) - lim.reserveCores)) : 1;
+  const newState = () => ({ images: opt.images });
+  const docs = [{ pdf, state: newState() }];
   const ahead = new Map();
   // доля страниц с текстовым слоем (по выборке): в таком документе страница без текста — обложка или рисунок, а не скан
   let textShare = 0;
-  try {
+  if (!opt.draw) try {
     const sample = [...new Set(Array.from({ length: Math.min(8, n) }, (_, i) => 1 + Math.round(i * (n - 1) / Math.max(1, Math.min(8, n) - 1))))];
     let withText = 0;
-    for (const p of sample) { const pg = await pdf.getPage(p); if (pageText(await pg.getTextContent()).replace(/\s/g, '').length >= 50) withText++; }
+    for (const p of sample) { const pg = await guard(pdf.getPage(p)); if (pageText(await guard(pdfText(pg))).replace(/\s/g, '').length >= 50) withText++; }
     textShare = withText / sample.length;
   } catch { /* оценка не удалась — считаем документ сканом */ }
   try {
-    for (let i = 1; i < K; i++) docs.push({ pdf: await open(), state: {} });
+    for (let i = 1; i < K; i++) docs.push({ pdf: await open(), state: newState() });
+    // В скане маска букв бывает в десятки раз подробнее листа, на котором её рисуют (35 млн точек, 140 МБ на страницу).
+    // Когда уже ясно, что документ — скан, открываем его ещё раз с пределом на картинку: pdf.js уменьшает её при чтении.
+    // Уменьшенная всё равно не мельче холста (он в масштабе 2, см. renderPdfPageOps), иначе — страница из полной копии.
+    const LITE = 16e6;
+    const litePage = async (d, p, page) => {
+      const v = page.getViewport({ scale: 2 });
+      if (v.width * v.height * 4 > LITE) return page;
+      if (!d.lite) d.lite = open({ canvasMaxAreaInBytes: LITE * 4 }).catch(() => null);
+      const lite = await d.lite;
+      return lite ? lite.getPage(p) : page;
+    };
     // страница p всегда обрабатывается в своём потоке: соседние страницы идут одновременно
     const htmlOf = (p) => {
       if (!ahead.has(p)) {
         const d = docs[p % K];
-        ahead.set(p, (async () => {
-          const page = await d.pdf.getPage(p);
-          const content = await page.getTextContent();
+        ahead.set(p, guard((async () => {
+          let page = await d.pdf.getPage(p);
+          if (d.state.scan) page = await litePage(d, p, page);
+          const content = await pdfText(page);
           // скан без текста распознаётся отдельно (OCR) — разметку не готовим
           if (pageText(content).replace(/\s/g, '').length < 10) return '';
           return pdfPageToHtml(page, content, d.state);
-        })());
+        })()));
         ahead.get(p).catch(() => {}); // ошибка дойдёт до того, кто ждёт эту страницу
       }
       return ahead.get(p);
     };
+    // opt.dpi — для картинок: большие листы (чертежи А3…А0) рисуются не мельче dpi, а не всегда шириной width
+    const widthOf = (pg) => (opt.dpi ? Math.max(width, pg.getViewport({ scale: 1 }).width * opt.dpi / 72) : width);
+    const drawn = new Map();
+    // картинки соседних страниц готовятся одновременно, каждая в своём потоке pdf.js; огромные листы — только по очереди
+    const drawOf = (q) => {
+      if (!drawn.has(q)) {
+        drawn.set(q, guard((async () => {
+          const pg = await docs[q % K].pdf.getPage(q), v = pg.getViewport({ scale: 1 }), w = nativeWidth(pg, (await pdfImageCover(pg)).native, widthOf(pg));
+          return w * w * v.height / v.width > 12e6 ? null : renderPdfPage(pg, w);
+        })()));
+        drawn.get(q).catch(() => {}); // ошибка дойдёт до того, кто ждёт эту страницу
+      }
+      return drawn.get(q);
+    };
+    if (opt.draw) {
+      for (let p = 1; p <= n; p++) {
+        if (K > 1) for (let q = p; q <= Math.min(n, p + K - 1); q++) drawOf(q);
+        const own = async () => { const page = await pdf.getPage(p); return renderPdfPage(page, nativeWidth(page, (await pdfImageCover(page)).native, widthOf(page))); };
+        yield { index: p, total: n, canvas: async () => { const c = K > 1 ? await drawOf(p) : null; drawn.delete(p); return c || guard(own()); } };
+      }
+      return;
+    }
     for (let p = 1; p <= n; p++) {
-      const page = await pdf.getPage(p);
-      const content = await page.getTextContent();
+      const page = await guard(pdf.getPage(p));
+      const content = await guard(pdfText(page));
       const text = pageText(content);
       if (K > 1) for (let q = p; q <= Math.min(n, p + K * 2 - 1); q++) htmlOf(q);
       yield {
-        index: p, total: n, text, content, textShare, canvas: () => renderPdfPage(page, width),
-        pageW: page.getViewport({ scale: 1 }).width, imageCover: () => pdfImageCover(page),
-        html: K > 1 ? () => htmlOf(p).finally(() => ahead.delete(p)) : () => pdfPageToHtml(page, content, docs[0].state),
+        index: p, total: n, text, content, textShare, canvas: (native) => guard(renderPdfPage(page, nativeWidth(page, native, widthOf(page)))),
+        pageW: page.getViewport({ scale: 1 }).width, imageCover: () => guard(pdfImageCover(page)), closeDoc: () => pdf.destroy().catch(() => {}),
+        html: K > 1 ? () => htmlOf(p).finally(() => ahead.delete(p)) : () => guard(pdfPageToHtml(page, content, docs[0].state)),
       };
     }
   } finally {
-    for (const d of docs.slice(1)) d.pdf.destroy().catch(() => {});
+    // поток pdf.js с документом закрываем всегда; keepOpen — страницы рисуются уже после цикла (PDF с поиском)
+    for (const d of docs.slice(opt.keepOpen ? 1 : 0)) d.pdf.destroy().catch(() => {});
+    for (const d of docs) if (d.lite) d.lite.then((q) => q && q.destroy()).catch(() => {});
   }
 }
 
@@ -1332,18 +2088,14 @@ function fixOcrSpacing(s) {
  * Рисунки на странице-скане (текст распознан, а рисунок остался только на картинке страницы):
  * ищем крупные области «чернил» вне строк текста и таблиц. Возвращает рамки в pt.
  */
-function scanFigures(canvas, k, els, tables, W, H) {
+function scanFigures(px, k, els, tables, W, H) {
   const g = 3; // клетка сетки, pt
   const gw = Math.ceil(W / g), gh = Math.ceil(H / g);
-  const cw = canvas.width, ch = canvas.height;
-  const d = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, cw, ch).data;
-  const cnt = new Uint16Array(gw * gh);
-  const step = k * g;
-  for (let py = 0; py < ch; py++) {
-    const row = Math.min(gh - 1, Math.floor(py / step)) * gw;
-    for (let px = 0, i = py * cw * 4; px < cw; px++, i += 4) {
-      if (d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114 < 150) cnt[row + Math.min(gw - 1, Math.floor(px / step))]++;
-    }
+  const { w: cw, h: ch, lum } = px, cnt = new Uint16Array(gw * gh), step = k * g;
+  const col = Uint16Array.from({ length: cw }, (_, x) => Math.min(gw - 1, Math.floor(x / step)));
+  for (let y = 0, p = 0; y < ch; y++) {
+    const row = Math.min(gh - 1, Math.floor(y / step)) * gw;
+    for (let x = 0; x < cw; x++, p++) if (lum[p] < 150) cnt[row + col[x]]++;
   }
   const ink = new Uint8Array(gw * gh);
   for (let i = 0; i < ink.length; i++) ink[i] = cnt[i] >= 2 ? 1 : 0;
@@ -1460,40 +2212,122 @@ function pdfSegments(ops, H) {
   return { hs, vs };
 }
 
-/** Линии таблицы на картинке (скан): длинные тёмные отрезки по строкам и столбцам пикселей. k — пикселей → pt */
-function imageSegments(canvas, k) {
-  const w = canvas.width, h = canvas.height;
+/** Яркость точек холста: читается один раз для поиска таблиц и рисунков на скане */
+function canvasLum(canvas) {
+  const w = canvas.width, h = canvas.height, lum = new Uint8Array(w * h);
   const d = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
-  const dark = new Uint8Array(w * h);
-  // бледные линии скана тоже считаются (порог 170, а не 140)
-  for (let i = 0, j = 0; i < d.length; i += 4, j++) dark[j] = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114 < 170 ? 1 : 0;
+  for (let i = 0, j = 0; i < d.length; i += 4, j++) lum[j] = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
+  return { w, h, lum };
+}
+
+/** Линии таблицы на картинке (скан): длинные тёмные отрезки по строкам и столбцам пикселей. k — пикселей → pt */
+function imageSegments({ w, h, lum }, k) {
+  const DARK = 170; // бледные линии скана тоже считаются (порог 170, а не 140)
+  // точка линии: тёмная сама или соседняя (линия на скане бывает чуть наклонной), либо линия попала между двумя рядами точек:
+  // вместе они тёмные, а вокруг светло (сплошной серый фон сюда не подходит). near — соседний ряд, у края листа — тот же
+  const split = (p, step) => { const s = lum[p] + lum[p + step]; return s < 410 && lum[p - step] + lum[p + 2 * step] > s + 60; };
+  const isOn = (p, near, step) => lum[p] < DARK || lum[near] < DARK || split(p, step);
+  const LIGHT = DARK - 1 + 255; // сумма двух соседних точек больше — обе светлые, дальше можно не проверять
   const hs = [], vs = [];
   const minH = Math.max(40, w * 0.06), minV = Math.max(30, h * 0.02);
   const GAP = 3; // разрыв линии до 3 точек — не конец линии
-  // линия на скане бывает чуть наклонной — соседний ряд точек считается той же линией
+  // слово плотным шрифтом тоже даёт длинный отрезок, но в нём есть просветы между буквами, а рядом — другие части букв;
+  // линия сплошная, и с обеих сторон от неё пусто (заливка — почти всё тёмное — словом не считается)
+  const off = Math.max(4, Math.round(w / 200));
+  const isWord = (p, step, side, n) => {
+    let gaps = 0, was = true;
+    for (let i = 0; i < n; i++) { const on = isOn(p + step * i, p + step * i + side, side); if (was && !on) gaps++; was = on; }
+    if (gaps < n / 40) return false;
+    return [-off, off + 1].some((k) => {
+      const q = p + side * k;
+      if (q < 0 || q + step * n >= lum.length) return false;
+      let c = 0;
+      for (let i = 0; i < n; i++) if (lum[q + step * i] < DARK) c++;
+      return c > n * 0.25 && c < n * 0.9;
+    });
+  };
   for (let y = 0; y < h; y++) {
     let run = 0, miss = 0;
-    const r0 = y * w, r1 = y + 1 < h ? (y + 1) * w : r0;
-    for (let x = 0; x <= w; x++) {
-      if (x < w && (dark[r0 + x] || dark[r1 + x])) { run += 1 + miss; miss = 0; }
-      else if (run > 0 && miss < GAP && x < w) miss++;
-      else { if (run >= minH) hs.push({ y: y * k, a: (x - miss - run) * k, b: (x - miss) * k }); run = 0; miss = 0; }
+    const down = y + 1 < h ? w : 0;
+    for (let x = 0, p = y * w; x <= w; x++, p++) {
+      if (x < w && lum[p] + lum[p + down] <= LIGHT && isOn(p, p + down, w)) { run += 1 + miss; miss = 0; }
+      else if (run > 0) {
+        if (miss < GAP && x < w) { miss++; continue; }
+        if (run >= minH && !isWord(p - miss - run, 1, w, run)) hs.push({ y: y * k, a: (x - miss - run) * k, b: (x - miss) * k });
+        run = 0; miss = 0;
+      }
     }
   }
-  for (let x = 0; x < w; x++) {
-    let run = 0, miss = 0;
-    const x1 = x + 1 < w ? x + 1 : x;
-    for (let y = 0; y <= h; y++) {
-      if (y < h && (dark[y * w + x] || dark[y * w + x1])) { run += 1 + miss; miss = 0; }
-      else if (run > 0 && miss < GAP && y < h) miss++;
-      else { if (run >= minV) vs.push({ x: x * k, a: (y - miss - run) * k, b: (y - miss) * k }); run = 0; miss = 0; }
+  // столбцы проходим тоже по строкам — у каждого столбца свой счётчик: чтение памяти подряд в разы быстрее
+  const runs = new Int32Array(w), misses = new Int32Array(w), found = [];
+  for (let y = 0, p = 0; y <= h; y++) {
+    for (let x = 0; x < w; x++, p++) {
+      const right = x + 1 < w ? 1 : 0;
+      if (y < h && lum[p] + lum[p + right] <= LIGHT && isOn(p, p + right, 1)) { runs[x] += 1 + misses[x]; misses[x] = 0; }
+      else if (runs[x] > 0) {
+        const run = runs[x], miss = misses[x];
+        if (miss < GAP && y < h) { misses[x]++; continue; }
+        if (run >= minV && !isWord((y - miss - run) * w + x, w, 1, run)) found.push({ col: x, x: x * k, a: (y - miss - run) * k, b: (y - miss) * k });
+        runs[x] = misses[x] = 0;
+      }
     }
   }
+  found.sort((a, b) => a.col - b.col); // порядок — слева направо, в столбце сверху вниз
+  for (const { x, a, b } of found) vs.push({ x, a, b });
   return { hs, vs };
 }
 
-/** Сетка таблиц из линий + раскладка текста по ячейкам (общая часть для PDF и сканов) */
-function gridTables(hs, vs, items) {
+/**
+ * Рисунок внутри прямоугольника скана (pt): рамка тёмного, что не занято текстом; null — пусто или мелочь.
+ * Отступ от краёв — чтобы не принять за рисунок линии самой таблицы.
+ */
+function scanInk({ w, h, lum }, k, els) {
+  const g = 3, gw = Math.ceil(w / k / g), gh = Math.ceil(h / k / g), cnt = new Uint16Array(gw * gh);
+  const col = Uint16Array.from({ length: w }, (_, x) => Math.floor(x / k / g));
+  for (let y = 0, p = 0; y < h; y++) {
+    const row = Math.floor(y / k / g) * gw;
+    for (let x = 0; x < w; x++, p++) if (lum[p] < 150) cnt[row + col[x]]++;
+  }
+  for (const e of els) if (e.str.trim() && e.w > 0) {
+    for (let y = Math.max(0, Math.floor((e.y - e.size) / g)); y <= Math.min(gh - 1, Math.floor((e.y + e.size * 0.35) / g)); y++)
+      for (let x = Math.max(0, Math.floor((e.x - 2) / g)); x <= Math.min(gw - 1, Math.floor((e.x + e.w + 2) / g)); x++) cnt[y * gw + x] = 0;
+  }
+  return (x0, y0, x1, y1, any) => { // any — есть ли хоть что-то нарисованное
+    let a = gw, b = gh, c = -1, e = -1, n = 0;
+    for (let y = Math.ceil((y0 + 4) / g); (y + 1) * g <= y1 - 4 && y < gh; y++) for (let x = Math.ceil((x0 + 4) / g); (x + 1) * g <= x1 - 4 && x < gw; x++) {
+      if (cnt[y * gw + x] < 2) continue;
+      n++; if (x < a) a = x; if (x > c) c = x; if (y < b) b = y; if (y > e) e = y;
+    }
+    const fw = (c - a + 1) * g, fh = (e - b + 1) * g;
+    if (any) return n >= 3;
+    if (n < 12 || fw < 24 || fh < 15) return null;
+    const X = Math.max(x0 + 2, a * g - 4), Y = Math.max(y0 + 2, b * g - 4);
+    return { x: X, y: Y, w: Math.min(x1 - 2, (c + 1) * g + 4) - X, h: Math.min(y1 - 2, (e + 1) * g + 4) - Y };
+  };
+}
+
+/**
+ * Линии рисунка внутри ячейки делят её на лишние строки и колонки без единого слова. Такие строки и колонки
+ * присоединяются к предыдущим. boxes — ячейки { r0, c0, r1, c1, items }, xs и ys — границы сетки; ink — см. scanInk.
+ */
+function mergeDrawnCells(boxes, xs, ys, ink) {
+  let list = boxes;
+  for (const [a, b, edges] of [['r0', 'r1', ys], ['c0', 'c1', xs]]) {
+    for (let i = edges.length - 2; i > 0; i--) {
+      const start = list.filter((q) => q[a] === i);
+      if (start.some((q) => q.items.some((it) => it.str.trim()))) continue;
+      // уже 12 pt настоящая строка не бывает: в неё не поместить и слова
+      if (start.length && edges[i + 1] - edges[i] > 12 && !start.some((q) => ink(xs[q.c0], ys[q.r0], xs[q.c1 + 1], ys[q.r1 + 1], true))) continue;
+      list = list.filter((q) => !(q[a] === i && q[b] === i));
+      for (const q of list) { if (q[a] > i) q[a]--; if (q[b] >= i) q[b]--; }
+      edges.splice(i, 1);
+    }
+  }
+  return list;
+}
+
+/** Сетка таблиц из линий + раскладка текста по ячейкам (общая часть для PDF и сканов). ink — рисунки в ячейках скана */
+function gridTables(hs, vs, items, ink = null) {
   const empty = { tables: [], rest: items };
   if (hs.length < 2 || vs.length < 2) return empty;
   // склеиваем отрезки, лежащие на одной линии
@@ -1528,7 +2362,7 @@ function gridTables(hs, vs, items) {
   let rest = items;
   for (const g of groups) {
     const xs = cluster(g.v.map((v) => v.x)), ys = cluster(g.h.map((h) => h.y));
-    const R = ys.length - 1, C = xs.length - 1;
+    let R = ys.length - 1, C = xs.length - 1;
     if (R < 1 || C < 1 || R * C < 2 || R > 200 || C > 60) continue; // одна рамка — не таблица
     const covers = (list, key, pos, a, b) => list.some((s) => Math.abs(s[key] - pos) < 2.5 && Math.min(s.b, b) - Math.max(s.a, a) >= (b - a) * 0.6);
     // объединение соседних клеток сетки, если между ними нет линии
@@ -1559,8 +2393,9 @@ function gridTables(hs, vs, items) {
       if (cx > x0 && cx < x1 && cy > y0 && cy < y1) unitOf(cx, cy).items.push(it); else left.push(it);
     }
     // одна строка и ни одного текста внутри — скорее рамка рисунка, а не таблица
-    const boxes = Object.values(box);
+    let boxes = Object.values(box);
     if (!boxes.some((b) => b.items.length)) continue;
+    if (ink) { boxes = mergeDrawnCells(boxes, xs, ys, ink); R = ys.length - 1; C = xs.length - 1; }
     rest = left;
     const rows = Array.from({ length: R }, () => Array(C).fill(null));
     for (const b of boxes) {
@@ -1613,6 +2448,21 @@ function gridTables(hs, vs, items) {
       const cAlign = cellLines.length && cellLines.every((x) => pad(x) > x.size * 1.2 && Math.abs(pad(x) - padR(x)) < x.size * 1.5) ? 'center' : '';
       // text — для таблиц Excel (стык строк — пробел), html — с пометкой стыка для документа
       rows[b.r0][b.c0] = { text: text.replace(/⁤/g, ' '), html: bold ? `<b>${html}</b>` : html, colspan: cs, rowspan: rs, w: cx1 - cx0, align: cAlign };
+      const fig = ink && ink(cx0, ys[b.r0], cx1, ys[b.r1 + 1]);
+      if (fig) {
+        // немного текста вплотную к рисунку — его подписи: вырезаем вместе с ними
+        const words = b.items.filter((it) => it.str.trim());
+        if (words.reduce((n, it) => n + it.str.length, 0) < 80) for (let i = 0; i < words.length; i++) for (const it of words) {
+          const X0 = it.x, Y0 = it.y - it.size, X1 = it.x + (it.w || 0), Y1 = it.y + it.size * 0.3;
+          if (X0 > fig.x + fig.w + 12 || X1 < fig.x - 12 || Y0 > fig.y + fig.h + 12 || Y1 < fig.y - 12) continue;
+          const r = Math.min(cx1 - 2, Math.max(fig.x + fig.w, X1)), q = Math.min(ys[b.r1 + 1] - 2, Math.max(fig.y + fig.h, Y1));
+          fig.x = Math.max(cx0 + 2, Math.min(fig.x, X0)); fig.y = Math.max(ys[b.r0] + 2, Math.min(fig.y, Y0));
+          fig.w = r - fig.x; fig.h = q - fig.y;
+        }
+        const within = (it) => { const x = it.x + (it.w || 0) / 2, y = it.y - it.size * 0.35; return x > fig.x && x < fig.x + fig.w && y > fig.y && y < fig.y + fig.h; };
+        rows[b.r0][b.c0].fig = fig;
+        rows[b.r0][b.c0].onlyFig = words.every(within); // все слова — подписи самого рисунка
+      }
       for (let r = b.r0; r <= b.r1; r++) for (let c = b.c0; c <= b.c1; c++) if (r !== b.r0 || c !== b.c0) rows[r][c] = undefined; // занято объединением
     }
     tables.push({ x0, y0, x1, y1, rows, xs });
@@ -1635,6 +2485,129 @@ function pdfUpright(vp) {
   return [1, 0, 0, 1, 0, 0].every((v, i) => Math.abs(m[i] - v) < 0.01) ? null : m;
 }
 const uprightOps = (ops, m) => (m && ops ? { fnArray: [pdfjsLib.OPS.transform, ...ops.fnArray], argsArray: [m, ...ops.argsArray] } : ops);
+
+/**
+ * Две колонки текста: ищет вертикальный просвет посередине страницы и переносит правую колонку под левую
+ * (меняет x, y элементов). Заголовки во всю ширину делят страницу на полосы; в каждой полосе — сначала левая
+ * колонка, потом правая. Возвращает colY(y, x0, x1) — новое место для таблиц и картинок.
+ */
+function pdfColumns(els, W, H, rects = []) {
+  const same = (y) => y;
+  // колонтитулы (верхние и нижние 8 % листа) в разбор не берём: номер страницы — не «начало правой колонки»
+  let top = H * 0.08, bottom = H * 0.92;
+  const inBody = (e) => e.y > top && e.y < bottom;
+  const txt = els.filter((e) => e.str.trim() && e.w > 0 && inBody(e));
+  // огромный лист или десятки тысяч кусков текста — колонки не ищем (не подвешиваем страницу)
+  if (txt.length < 20 || txt.length > 5000 || !(W > 0 && W < 20000)) return same;
+  const cover = new Uint16Array(Math.ceil(W) + 1);
+  for (const e of txt) for (let x = Math.max(0, Math.floor(e.x)); x <= Math.min(W, Math.ceil(e.x + e.w)); x++) cover[x]++;
+  // самый широкий просвет в средней части, через который проходит не больше 3 % кусков (заголовки)
+  const lim = Math.max(1, Math.round(txt.length * 0.03));
+  let best = null;
+  for (let x = Math.round(W * 0.3), run = 0; x <= Math.round(W * 0.7) + 1; x++) {
+    if (x <= W * 0.7 && cover[x] <= lim) { run++; continue; }
+    if (run >= 8 && (!best || run > best.len)) best = { len: run, g: x - run / 2 };
+    run = 0;
+  }
+  if (!best) return same;
+  const g = best.g;
+  const cross = (x0, x1) => x0 < g && x1 > g;
+  // строка, хоть один кусок которой проходит через просвет, — вся «во всю ширину» (заголовок, аннотация)
+  const fullRows = [];
+  for (const e of txt) if (cross(e.x, e.x + e.w)) fullRows.push(e);
+  const isFull = (e) => fullRows.some((f) => Math.abs(f.y - e.y) < Math.max(f.size, e.size) * 0.5);
+  const side = (e) => (e.x + Math.max(0, e.w || 0) / 2 < g ? 'L' : 'R');
+  const L = [], R = [];
+  for (const e of txt) if (!isFull(e)) (side(e) === 'L' ? L : R).push(e);
+  // обе колонки — настоящий текст: много строк, и строки доходят почти до своего правого края (не «подпись: значение»)
+  const rowsOf = (a) => { const m = new Map(); for (const e of a) { const k = Math.round(e.y / Math.max(2, e.size * 0.5)); const r = m.get(k); if (!r || e.x + e.w > r) m.set(k, e.x + e.w); } return [...m.values()]; };
+  const lEnds = rowsOf(L), rEnds = rowsOf(R);
+  if (lEnds.length < 6 || rEnds.length < 6) return same;
+  let lx0 = Infinity, rx0 = Infinity; for (const e of L) lx0 = Math.min(lx0, e.x); for (const e of R) rx0 = Math.min(rx0, e.x);
+  const lRight = Math.max(...lEnds), rRight = Math.max(...rEnds);
+  const full = lEnds.filter((x1) => x1 > lRight - (lRight - lx0) * 0.3).length;
+  const wl = lRight - lx0, wr = rRight - rx0; // колонки примерно одной ширины
+  if (full < lEnds.length * 0.5 || wl < wr * 0.6 || wr < wl * 0.6) return same;
+  // поля листа узкие, и колонки начинаются прямо в зоне колонтитула: текст в ней почти на всю
+  // ширину колонки и без промежутка продолжается ниже (выше) — тогда это не колонтитул
+  const rest = els.filter((e) => e.str.trim() && e.w > 0 && !inBody(e));
+  const near = (from, step) => { // строки зоны, идущие вплотную к тексту
+    const got = []; let y = from;
+    for (const e of rest.filter((q) => (step < 0 ? q.y <= top : q.y >= bottom)).sort((p, q) => (q.y - p.y) * -step)) {
+      if (Math.abs(e.y - y) > e.size * 2.2) break;
+      got.push(e); y = e.y;
+    }
+    const wide = (s, w) => { const m = {}; for (const e of got) if (side(e) === s && !cross(e.x, e.x + e.w)) { const k = Math.round(e.y); m[k] = (m[k] || 0) + e.w; } return Object.values(m).some((v) => v > w * 0.6); };
+    return got.some((e) => cross(e.x, e.x + e.w)) || !(wide('L', wl) || wide('R', wr)) ? [] : got;
+  };
+  let y0 = Infinity, y1 = -Infinity; for (const e of txt) { y0 = Math.min(y0, e.y); y1 = Math.max(y1, e.y); }
+  for (const [zone, isTop] of [[near(y0, -1), true], [near(y1, 1), false]]) {
+    if (!zone.length) continue;
+    for (const e of zone) (side(e) === 'L' ? L : R).push(e);
+    if (isTop) top = Math.min(...zone.map((e) => e.y)) - 0.1; else bottom = Math.max(...zone.map((e) => e.y)) + 0.1;
+  }
+  // таблица или рисунок в самом низу колонки, сразу под её текстом, — ещё колонка, а не колонтитул
+  const inOne = rects.filter((r) => !cross(r.x0, r.x1) && r.y1 > r.y0);
+  for (const r of inOne) if (r.y0 >= bottom && r.y0 - Math.max(0, ...((r.x0 + r.x1) / 2 < g ? L : R).map((e) => e.y)) < 40) bottom = r.y0 + 0.1;
+  // границы полос: строки во всю ширину, а также таблицы и рисунки во всю ширину
+  const cuts = [...new Set([...fullRows.map((e) => e.y), ...rects.filter((r) => cross(r.x0, r.x1)).map((r) => r.y0)])].sort((a, b) => a - b);
+  const bandOf = (y) => { let b = 0; while (b < cuts.length && cuts[b] < y) b++; return b; };
+  const bands = [];
+  for (const e of L) { const b = bandOf(e.y); (bands[b] = bands[b] || { L: [], R: [] }).L.push(e); }
+  for (const e of R) { const b = bandOf(e.y); (bands[b] = bands[b] || { L: [], R: [] }).R.push(e); }
+  const shiftAfter = [], moveR = [], areas = [];
+  let acc = 0;
+  // начало нижнего колонтитула: раздел с колонками кончается до него
+  const footY = Math.min(Infinity, ...els.filter((e) => e.str.trim() && e.y >= bottom).map((e) => e.y - e.size));
+  for (let b = 0; b <= cuts.length; b++) {
+    const bd = bands[b];
+    moveR[b] = acc;
+    if (bd && bd.L.length && bd.R.length) {
+      let minL = Infinity, maxL = -Infinity, minR = Infinity, maxR = -Infinity, sz = 0;
+      for (const e of bd.L) { minL = Math.min(minL, e.y - e.size); maxL = Math.max(maxL, e.y); }
+      for (const e of bd.R) { minR = Math.min(minR, e.y); maxR = Math.max(maxR, e.y); sz = Math.max(sz, e.size); }
+      // таблицы и рисунки колонок тоже занимают место: иначе правая колонка начиналась бы выше таблицы внизу левой
+      for (const r of inOne) {
+        if (r.y0 <= top || r.y0 >= bottom || bandOf(r.y0) !== b) continue;
+        if ((r.x0 + r.x1) / 2 < g) { minL = Math.min(minL, r.y0); maxL = Math.max(maxL, r.y1); }
+        else { minR = Math.min(minR, r.y0 + sz); maxR = Math.max(maxR, r.y1); }
+      }
+      const d = maxL - minR + sz * 1.3;
+      moveR[b] = acc + d;
+      // место полосы с колонками на «выросшем» листе — для разделов Word; long — левая колонка заметно длиннее правой
+      const from = Math.min(minL - 0.1, b ? cuts[b - 1] + 0.1 : top) + acc;
+      acc += Math.max(0, maxR + d - Math.max(maxL, maxR));
+      const next = b < cuts.length ? Math.min(cuts[b], ...fullRows.filter((e) => Math.abs(e.y - cuts[b]) < 1).map((e) => e.y - e.size)) : footY;
+      areas.push({ y0: from, y1: next === Infinity ? Infinity : next + acc - 0.1, long: b === cuts.length && maxL - minL > (maxR - minR + sz) * 1.15 });
+    }
+    shiftAfter[b] = acc;
+  }
+  const before = (b) => (b ? shiftAfter[b - 1] : 0);
+  const dx = rx0 - lx0;
+  // двигаем все куски (и пробелы, и пустые), а не только те, по которым искали колонки
+  for (const e of els) {
+    if (e.y <= top) continue;                       // верхний колонтитул остаётся наверху
+    if (e.y >= bottom) { e.y += acc; continue; }       // нижний — после всего текста
+    const b = bandOf(e.y);
+    if (isFull(e) || cross(e.x, e.x + (e.w || 0))) e.y += shiftAfter[b];
+    else if (side(e) === 'L') e.y += before(b);
+    else { e.y += moveR[b]; e.x -= dx; }
+  }
+  const colY = (y, x0, x1) => {
+    if (y <= top) return y;
+    if (y >= bottom) return y + acc;
+    const b = bandOf(y);
+    if (cross(x0, x1)) return y + shiftAfter[b];
+    return (x0 + x1) / 2 >= g ? y + moveR[b] : y + before(b);
+  };
+  colY.moved = acc;          // на сколько «вырос» лист — поля DOCX считаем по исходной странице
+  colY.xMax = rRight;        // исходный правый край текста
+  colY.right = Math.max(lRight, rRight - dx); // правый край колонки
+  colY.areas = areas;
+  colY.cols = [Math.max(6, (rx0 - lRight) * 0.9), wl, wr]; // промежуток и ширина колонок
+  colY.dx = (x0, x1) => (!cross(x0, x1) && (x0 + x1) / 2 >= g ? dx : 0); // на сколько рисунок или таблица ушли бы влево
+  return colY;
+}
 
 async function pdfPageToHtml(page, content, state = {}) {
   const vp = page.getViewport({ scale: 1 });
@@ -1708,7 +2681,10 @@ async function pdfPageToHtml(page, content, state = {}) {
         if (bw * bh > vp.width * H * 0.8 && textCount > 3) { scanBg = true; continue; } // фон-скан под распознанным текстом
         if (fn === OPS.paintImageMaskXObject) continue; // маска — не самостоятельная картинка
         if (imgs.some((m) => Math.abs(m.x - bx) < 2 && Math.abs(m.y - by) < 2)) continue;
-        imgs.push({ x: bx, y: by, w: bw, h: bh });
+        // сколько точек картинки приходится на 1 pt листа — её родной масштаб
+        const im = args && args[0], nw = +(im && im.width) || +(args && args[1]) || 0, nh = +(im && im.height) || +(args && args[2]) || 0;
+        const area = Math.abs(ctm[0] * ctm[3] - ctm[1] * ctm[2]);
+        imgs.push({ x: bx, y: by, w: bw, h: bh, k: nw && nh && area ? Math.sqrt(nw * nh / area) : 0 });
       }
     }
   }
@@ -1717,15 +2693,15 @@ async function pdfPageToHtml(page, content, state = {}) {
   if (scanBg) {
     try {
       if (!canvas) canvas = (await renderPdfPageOps(page, vp.width * 2)).canvas;
-      const k = canvas.width / vp.width;
+      const k = canvas.width / vp.width, px = canvasLum(canvas);
       // таблицы с рамками, нарисованными на скане
       if (!tables.length) {
-        const { hs, vs } = imageSegments(canvas, 1 / k);
-        const t = gridTables(hs, vs, els.slice());
+        const { hs, vs } = imageSegments(px, 1 / k);
+        const t = gridTables(hs, vs, els.slice(), scanInk(px, k, els));
         const good = t.tables.filter((tb) => {
           const cells = tb.rows.flat().filter(Boolean);
-          const filled = cells.filter((c) => c.text).length;
-          return tb.rows.length >= 2 && filled >= 3 && filled >= cells.length * 0.5;
+          const filled = cells.filter((c) => c.text || c.fig).length;
+          return tb.rows.length >= 2 && cells.filter((c) => c.text).length >= 3 && filled >= cells.length * 0.5;
         });
         if (good.length) {
           tables = good;
@@ -1735,18 +2711,24 @@ async function pdfPageToHtml(page, content, state = {}) {
         }
       }
       // рисунки, оставшиеся только на картинке страницы; подписи внутри рисунка — часть рисунка
-      figs = scanFigures(canvas, k, els, tables, vp.width, H);
+      figs = scanFigures(px, k, els, tables, vp.width, H);
       if (figs.length) {
         const keep = els.filter((e) => { const cx = e.x + (e.w || 0) / 2, cy = e.y - e.size * 0.35; return !figs.some((f) => cx > f.x && cx < f.x + f.w && cy > f.y && cy < f.y + f.h); });
         els.length = 0; els.push(...keep);
       }
     } catch (e) { console.warn('Скан: таблицы и рисунки', e); }
   }
+  // страница в две колонки (статьи, газеты): правую колонку ставим под левую — дальше всё собирается как одна колонка
+  let colY = (y) => y;
+  try { colY = pdfColumns(els, vp.width, H, [...tables.map((t) => ({ x0: t.x0, x1: t.x1, y0: t.y0, y1: t.y1 })), ...imgs.map((m) => ({ x0: m.x, x1: m.x + m.w, y0: m.y, y1: m.y + m.h })), ...figs.map((m) => ({ x0: m.x, x1: m.x + m.w, y0: m.y, y1: m.y + m.h }))]); } catch (e) { console.warn('Колонки PDF:', e); }
   els.sort((p, q) => p.y - q.y || p.x - q.x);
   const lines = [];
   for (const e of els) {
     // мелкий текст чуть выше/ниже строки (индексы м², H₂O) — часть той же строки
-    const ln = lines.find((l) => Math.abs(l.y - e.y) < Math.max(l.size, e.size) * 0.5 && e.x > l.x0 - 2 * e.size);
+    // знак сноски стоит выше строки и попадает сюда первым: текст левее него — та же строка, если вплотную к нему
+    const sameY = (l) => Math.abs(l.y - e.y) < Math.max(l.size, e.size) * 0.5;
+    let ln = lines.find((l) => sameY(l) && e.x > l.x0 - 2 * e.size);
+    if (!ln) { ln = lines.find((l) => sameY(l) && l.size < e.size * 0.85 && e.x + e.w > l.x0 - 2 * e.size); if (ln) ln.x0 = e.x; }
     if (ln) ln.items.push(e), (ln.size = Math.max(ln.size, e.size));
     else lines.push({ y: e.y, size: e.size, items: [e], x0: e.x });
   }
@@ -1791,7 +2773,12 @@ async function pdfPageToHtml(page, content, state = {}) {
     return r.b && !boldAll ? `<b>${t}</b>` : t;
   };
   // номера страниц в колонтитулах в текст не берём
-  const textLines = lines.filter((l) => l.text && !(/^[-–—\s]*\d{1,4}[-–—\s]*$/.test(l.text) && (l.y > H * 0.9 || l.y < H * 0.08))).sort((p, q) => p.y - q.y);
+  const sheetY = (l) => l.y - (l.y > H * 0.5 ? colY.moved || 0 : 0); // строки под колонками сдвинуты вниз: место на листе — прежнее
+  const pageNumber = (l) => PAGE_NUMBER.test(l.text) && (l.y > H * 0.9 || l.y < H * 0.08);
+  const allLines = lines.filter((l) => l.text).sort((p, q) => p.y - q.y);
+  // верхняя и нижняя строки, отделённые от текста, — возможно, колонтитулы; решит runningTitles по всем страницам
+  const edges = edgeLines(allLines, sheetY, H);
+  const textLines = allLines.filter((l) => !pageNumber(l) && !edges.top.includes(l) && !edges.bottom.includes(l));
 
   // типичные размеры: основной шрифт, межстрочный интервал, поля текста
   const median = (arr) => { if (!arr.length) return 0; const s = [...arr].sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
@@ -1803,17 +2790,25 @@ async function pdfPageToHtml(page, content, state = {}) {
   }
   const lineGap = median(gaps) || bodySize * 1.3;
   // поля текста: по строкам и таблицам (на странице может быть почти одна таблица)
-  let left = median(textLines.map((l) => Math.round(l.x0))) || 0;
+  const starts = textLines.map((l) => Math.round(l.x0)).sort((a, b) => a - b);
+  // на титульном листе строк мало и половина из них — по центру: середина списка попала бы на них
+  let left = (starts.length <= 12 ? starts[Math.floor(starts.length / 4)] : median(starts)) || Math.min(...allLines.map((l) => l.x0), 1e6) % 1e6;
   let right = Math.max(...textLines.map((l) => l.x1), 0);
-  if (tables.length) { left = Math.min(left || 1e9, ...tables.map((t) => t.x0)); right = Math.max(right, ...tables.map((t) => t.x1)); }
+  const tableDx = (t) => (colY.dx ? colY.dx(t.x0, t.x1) : 0); // таблица из правой колонки стоит теперь в левой
+  if (tables.length) { left = Math.min(left || 1e9, ...tables.map((t) => t.x0 - tableDx(t))); right = Math.max(right, ...tables.map((t) => t.x1 - tableDx(t))); }
   // текст по ширине: правый край полных строк. FineReader теряет знак переноса — такая строка
   // короче полной ровно на ширину дефиса (≈ 0,2–0,7 кегля), по этому и узнаём перенос
   // (верхняя четверть, а не медиана: строк с потерянным дефисом бывает почти половина)
-  const nearFull = textLines.filter((l) => l.x1 > right - l.size * 1.5).map((l) => l.x1).sort((a, b) => b - a);
-  const fullRight = nearFull.length ? nearFull[Math.floor(nearFull.length / 4)] : right;
-  const justified = textLines.filter((l) => Math.abs(fullRight - l.x1) < l.size * 0.12).length >= Math.max(3, textLines.length * 0.25);
+  // в полосе с двумя колонками край — у колонки, а не у заголовка во всю ширину
+  const inCols = (y) => (colY.areas || []).some((a) => y > a.y0 && y < a.y1);
+  const rightOf = (l) => (colY.areas && inCols(l.y) ? colY.right : right);
+  const quarter = (ls, lim) => { const a = ls.filter((l) => l.x1 > lim - l.size * 1.5).map((l) => l.x1).sort((p, q) => q - p); return a.length ? a[Math.floor(a.length / 4)] : lim; };
+  const colLines = colY.areas ? textLines.filter((l) => inCols(l.y)) : [];
+  const colFull = colLines.length ? quarter(colLines, colY.right) : 0, wideFull = quarter(colLines.length ? textLines.filter((l) => !inCols(l.y)) : textLines, right);
+  const fullRight = (l) => (colLines.length && inCols(l.y) ? colFull : wideFull);
+  const justified = textLines.filter((l) => Math.abs(fullRight(l) - l.x1) < l.size * 0.12).length >= Math.max(3, textLines.length * 0.25);
   const wordBreak = (l, next) => /[а-яёa-z]$/i.test(l.text) && /^[а-яёa-z]/.test(next.text);
-  const lostHyphen = (l, next) => justified && wordBreak(l, next) && fullRight - l.x1 >= l.size * 0.18 && fullRight - l.x1 <= l.size * 0.75;
+  const lostHyphen = (l, next) => justified && wordBreak(l, next) && fullRight(l) - l.x1 >= l.size * 0.18 && fullRight(l) - l.x1 <= l.size * 0.75;
   // Дефисы потеряны (а не просто стоят у края)? Тогда стык строк «буква | строчная буква» помечаем:
   // перенос это или пробел, решит словарь всего документа (resolveLineBreaks). Подсказка по геометрии:
   // ⁣ — строка короче на ширину дефиса, ⁤ — строка полная.
@@ -1828,30 +2823,42 @@ async function pdfPageToHtml(page, content, state = {}) {
 
   // строки → абзацы
   const headingLike = (l) => l.size >= bodySize * 1.12 || (l.bold && l.text.length < 90);
-  const isCentered = (l) => l.x0 > left + l.size * 3 && Math.abs((l.x0 + l.x1) / 2 - (left + right) / 2) < l.size * 1.5;
+  const isCentered = (l) => l.x0 > left + l.size * 3 && Math.abs((l.x0 + l.x1) / 2 - (left + rightOf(l)) / 2) < l.size * 1.5;
   const paras = [];
+  const edgeOf = (l) => (edges.top.includes(l) ? 3 : edges.bottom.includes(l) ? 4 : 0);
   let cur = null;
   // пункт списка: маркер, «1.», «2)», «а)» (но не «т. д.» и не инициалы)
   const listRe = /^([•●▪■◦○∙·–—*]|\d{1,3}[.)]|[a-zа-яё]\))\s/i;
-  for (const l of textLines) {
+  for (const l of [...edges.top, ...textLines, ...edges.bottom]) {
     const prev = cur && cur.lines[cur.lines.length - 1];
     let br = !cur;
     if (prev) {
       const gap = l.y - prev.y;
-      if (gap > lineGap * 1.45 || gap < 0) br = true;                          // увеличенный интервал
+      if (edgeOf(l) !== edgeOf(prev) || gap > lineGap * 1.45 || gap < 0 || (colY.areas && inCols(l.y) !== inCols(prev.y))) br = true;                          // увеличенный интервал
       else if (Math.abs(l.size - prev.size) > Math.max(1, prev.size * 0.12)) br = true; // другой размер шрифта
       else if (l.bold !== prev.bold && (l.bold || prev.bold)) br = true;       // жирная строка-заголовок
       else if (listRe.test(l.text)) br = true;                                 // пункт списка
       else if (isCentered(l) !== isCentered(prev)) br = true;                  // другое выравнивание (заголовок → подпись)
       // прошлая строка короткая — абзац кончился (кроме многострочных заголовков: у них все строки короткие)
-      else if (prev.x1 < right - prev.size * 4 && !/[,;:\-]$/.test(prev.text) && !(headingLike(prev) && headingLike(l))) br = true;
+      else if (prev.x1 < rightOf(prev) - prev.size * 4 && !/[,;:\-]$/.test(prev.text) && !(headingLike(prev) && headingLike(l))) br = true;
       else if (l.x0 > left + l.size * 1.2 && Math.abs(prev.x0 - left) < l.size) br = true; // красная строка
     }
-    if (br) { cur = { lines: [], size: l.size }; paras.push(cur); }
+    if (br) { cur = { lines: [], size: l.size, edge: edgeOf(l) }; paras.push(cur); }
     cur.lines.push(l);
   }
 
+  for (let i = paras.length - 1; i >= 0; i--) {
+    const p = paras[i];
+    if (!headingLike(p.lines[0]) && ownLines(p.lines.map((l) => l.text))) paras.splice(i, 1, ...p.lines.map((l) => ({ lines: [l], size: l.size, edge: p.edge })));
+  }
+
+  // край текста для отступов — самое левое место, где начинается заметная часть строк: на листе, где отступ у большинства, left стоит на нём
+  const near = (x) => textLines.filter((l) => Math.abs(l.x0 - x) < 2).length;
+  const flush = Math.min(left, ...textLines.map((l) => l.x0).filter((x) => near(x) >= Math.max(3, textLines.length * 0.08)));
   const blocks = [];
+  for (const [kind, ls] of [[3, edges.top], [4, edges.bottom]]) {
+    if (ls.length) blocks.push({ y: ls[0].y - ls[0].size, html: `<meta data-bc-page="-${kind},${paras.filter((p) => p.edge === kind).length},${[ls[0].y - ls[0].size, H - sheetY(ls.at(-1)) - ls.at(-1).size * 0.25].map((v) => Math.max(0, Math.round(v * 10) / 10)).join(',')}">` });
+  }
   for (const p of paras) {
     let html = '';
     for (let i = 0; i < p.lines.length; i++) {
@@ -1868,10 +2875,11 @@ async function pdfPageToHtml(page, content, state = {}) {
     }
     const allBold = p.lines.every((x) => x.bold);
     const x0 = Math.min(...p.lines.map((l) => l.x0)), x1 = Math.max(...p.lines.map((l) => l.x1));
-    const centered = x0 > left + p.size * 3 && Math.abs((x0 + x1) / 2 - (left + right) / 2) < p.size * 1.5;
-    const rightAl = !centered && x0 > left + p.size * 3 && Math.abs(x1 - right) < p.size;
+    const edge = rightOf(p.lines[0]);
+    const centered = x0 > left + p.size * 3 && Math.abs((x0 + x1) / 2 - (left + edge) / 2) < p.size * 1.5;
+    const rightAl = !centered && x0 > left + p.size * 3 && Math.abs(x1 - edge) < p.size;
     // по ширине: все строки, кроме последней, доходят до правого края
-    const just = !centered && p.lines.length >= 2 && p.lines.slice(0, -1).every((l) => right - l.x1 < l.size * 0.8);
+    const just = !centered && p.lines.length >= 2 && p.lines.slice(0, -1).every((l) => edge - l.x1 < l.size * 0.8);
     const ratio = p.size / bodySize;
     const text = p.lines.map((l) => l.text).join(' ');
     let tag = 'p';
@@ -1880,12 +2888,29 @@ async function pdfPageToHtml(page, content, state = {}) {
     else if ((ratio >= 1.12 || allBold) && text.length < 150 && p.lines.length <= 3) tag = 'h3';
     if (tag === 'h3' && allBold && ratio < 1.12 && !/^[\dIVX]+[.)]?\s|^[А-ЯA-Z]/.test(text)) tag = 'p';
     const body = tag === 'p' && allBold ? `<b>${html}</b>` : html;
-    const style = centered ? ' style="text-align:center"' : rightAl ? ' style="text-align:right"' : just ? ' style="text-align:justify"' : '';
+    // красная строка и отступ слева — от края текста; у одной строки отступ считаем красной строкой
+    const rest = p.lines.slice(1).map((l) => l.x0 - flush), even = rest.length > 0 && Math.max(...rest) - Math.min(...rest) < p.size * 0.35;
+    const firstX = p.lines[0].x0 - flush, shift = (v) => (v > 4 && v < (edge - left) * 0.6 ? v : 0);
+    const indL = centered || rightAl ? 0 : even ? shift(Math.min(...rest)) : 0;
+    const indF = centered || rightAl ? 0 : rest.length && !even ? 0 : (firstX > -4 && Math.abs(firstX - indL) > 4 && Math.abs(firstX - indL) < 150 ? firstX - indL : 0);
+    const css = [centered ? 'text-align:center' : rightAl ? 'text-align:right' : just ? 'text-align:justify' : '',
+      indL && `margin-left:${Math.round(indL * 10) / 10}pt`, indF && `text-indent:${Math.round(indF * 10) / 10}pt`].filter(Boolean).join(';');
+    const style = css ? ` style="${css}"` : '';
     if (listRe.test(text) && tag === 'p') blocks.push({ y: p.lines[0].y - p.size, html: `<p class="li"${style}>${body}</p>` });
     else blocks.push({ y: p.lines[0].y - p.size, html: `<${tag}${style}>${body}</${tag}>` });
   }
 
-  for (const t of tables) blocks.push({ y: t.y0, html: pdfTableHtml(t) });
+  // рисунки внутри ячеек таблицы на скане
+  if (canvas) for (const cell of tables.flatMap((t) => t.rows.flat())) {
+    if (!cell || !cell.fig) continue;
+    const m = cell.fig, k = canvas.width / vp.width, fit = Math.min(1, (cell.w - 8) / m.w), o = document.createElement('canvas');
+    o.width = Math.max(1, Math.round(m.w * k)); o.height = Math.max(1, Math.round(m.h * k));
+    o.getContext('2d').drawImage(canvas, m.x * k, m.y * k, m.w * k, m.h * k, 0, 0, o.width, o.height);
+    const img = `<img ${await pdfPhotoSrc(o, state.images)} width="${Math.round(m.w * fit * 4 / 3)}" height="${Math.round(m.h * fit * 4 / 3)}">`;
+    o.width = o.height = 0;
+    cell.html = cell.onlyFig || !cell.html ? img : `${cell.html}<br>${img}`;
+  }
+  for (const t of tables) blocks.push({ y: colY(t.y0, t.x0, t.x1), html: pdfTableHtml(t) });
 
   // картинки: положение по матрице преобразования, вырезаем с отрисованной страницы
   const inTable = (m) => tables.some((t) => m.x >= t.x0 - 2 && m.x + m.w <= t.x1 + 2 && m.y >= t.y0 - 2 && m.y + m.h <= t.y1 + 2);
@@ -1896,36 +2921,101 @@ async function pdfPageToHtml(page, content, state = {}) {
     .map(([x0, y0, x1, y1]) => ({ x: x0, y: y0, w: x1 - x0, h: y1 - y0 }));
   const crops = [...rows, ...figs];
   if (crops.length) {
-    const c = canvas || await renderPdfPage(page, vp.width * 2);
-    const k = c.width / vp.width;
-    for (const m of crops) {
-      const o = document.createElement('canvas');
-      o.width = Math.max(1, Math.round(m.w * k)); o.height = Math.max(1, Math.round(m.h * k));
-      o.getContext('2d').drawImage(c, m.x * k, m.y * k, m.w * k, m.h * k, 0, 0, o.width, o.height);
-      const url = o.width * o.height > 400000 ? o.toDataURL('image/jpeg', 0.9) : o.toDataURL('image/png');
-      blocks.push({ y: m.y, html: `<p style="text-align:center"><img src="${url}" width="${Math.round(m.w * 4 / 3)}" height="${Math.round(m.h * 4 / 3)}"></p>` });
+    // DOCX: фото подробнее, чем лист в масштабе 2, сохраняются в своём размере
+    const maxArea = IS_IOS || IS_PHONE ? 8e6 : 40e6, own = new Map();
+    if (state.images && !canvas) for (const m of crops) {
+      const k = Math.max(0, ...imgs.filter((q) => q.x + q.w / 2 > m.x && q.x + q.w / 2 < m.x + m.w && q.y + q.h / 2 > m.y && q.y + q.h / 2 < m.y + m.h).map((q) => q.k));
+      const fit = Math.min(canvasFit(m.w, m.h, k), Math.sqrt(maxArea / (m.w * m.h)));
+      if (fit > 2.1) own.set(m, fit);
     }
-    c.width = c.height = 0;
+    // одно фото, поверх которого ничего не нарисовано: крупнее его самого не сохраняем — деталей не прибавится, только вес
+    const P = pdfjsLib.OPS, plain = state.images && ops && !ops.fnArray.some((f) => f === P.constructPath || f === P.shadingFill || f === P.paintImageMaskXObject);
+    const photoScale = (m) => {
+      const q = plain && noText([m.x, m.y, m.x + m.w, m.y + m.h]) ? imgs.filter((i) => i.x < m.x + m.w && i.x + i.w > m.x && i.y < m.y + m.h && i.y + i.h > m.y) : [];
+      return q.length === 1 && q[0].k && q[0].w * q[0].h > m.w * m.h * 0.97 ? Math.max(1, Math.min(2, q[0].k)) : 2;
+    };
+    let c = canvas;
+    // каждая отрисовка заново расшифровывает страницу: несколько фото вырезаем с одного подробного листа, если он помещается
+    if (own.size > 1) {
+      const k = Math.max(...own.values()), fit = Math.min(canvasFit(vp.width, H, k), Math.sqrt(maxArea / (vp.width * H)));
+      if (fit >= k * 0.9 || own.size > 12) { try { c = await renderPdfRegion(page, { x: 0, y: 0, w: vp.width, h: H }, Math.max(2, fit)); } catch { c = null; } }
+    }
+    for (const m of crops) {
+      const w = Math.round(m.w * 4 / 3), h = Math.round(m.h * 4 / 3), want = own.get(m) || 0;
+      let src = '';
+      // одно фото — отдельной отрисовкой; холст освобождается сразу, до следующего фото
+      if (want && !c) {
+        let o = null;
+        try { o = await renderPdfRegion(page, m, want); src = await pdfPhotoSrc(o, state.images); }
+        catch (e) { console.warn('Фото в родном размере не помещается в память, беру обычное:', e); }
+        if (o) o.width = o.height = 0;
+      }
+      if (!src) {
+        const sheet = c || (c = await renderPdfPage(page, vp.width * 2)), k = sheet.width / vp.width, z = Math.min(k, Math.max(photoScale(m), want)) / k;
+        const o = document.createElement('canvas');
+        o.width = Math.max(1, Math.round(m.w * k * z)); o.height = Math.max(1, Math.round(m.h * k * z));
+        const og = o.getContext('2d');
+        og.imageSmoothingQuality = 'high';
+        og.drawImage(sheet, m.x * k, m.y * k, m.w * k, m.h * k, 0, 0, o.width, o.height);
+        src = await pdfPhotoSrc(o, state.images);
+        o.width = o.height = 0;
+      }
+      blocks.push({ y: colY(m.y, m.x, m.x + m.w), html: `<p style="text-align:center"><img ${src} width="${w}" height="${h}"></p>` });
+    }
+    if (c) c.width = c.height = 0;
   }
   if (canvas) canvas.width = canvas.height = 0;
   try { page.cleanup(); } catch { /* освобождаем память страницы */ }
+  // метки начала и конца двух колонок: DOCX сделает из них разделы, остальные форматы их не замечают
+  for (const a of colY.areas || []) {
+    blocks.push({ y: a.y0, html: `<meta data-bc-page="-2,${colY.cols.map((v) => Math.round(v * 10) / 10).join(',')}">` });
+    blocks.push({ y: a.y1, html: `<meta data-bc-page="-1,${a.long ? 1 : 0}">` });
+  }
   blocks.sort((p, q) => p.y - q.y);
   // размер листа, поля, интервалы — для DOCX (страница как в PDF)
-  if (textLines.length >= 3) {
+  if (textLines.length < 3) {
+    // титул, лист с одним рисунком: полей по двум строкам не узнать, но размер листа и заполнение нужны; последняя 1 — «короткий лист»
+    const ends = [...textLines.map((l) => l.y), ...tables.map((q) => q.y1), ...crops.map((m) => m.y + m.h)];
+    const side = Math.max(18, Math.min(72, ...textLines.map((l) => l.x0), ...tables.map((q) => q.x0), ...crops.map((m) => m.x)));
+    const top = Math.max(18, Math.min(72, ...textLines.map((l) => l.y - l.size), ...tables.map((q) => q.y0), ...crops.map((m) => m.y)));
+    if (ends.length) blocks.unshift({ y: -1, html: `<meta data-bc-page="${[vp.width, H, side, side, top, Math.min(57, top), 8, 1.15, Math.max(...ends) / H, 0, 1].map((v) => Math.round(v * 100) / 100).join(',')}">` });
+  } else {
     // межстрочный интервал — только по строкам внутри абзацев (промежутки между абзацами не в счёт)
-    const inGaps = [];
-    for (const q of paras) for (let i = 1; i < q.lines.length; i++) { const g = q.lines[i].y - q.lines[i - 1].y; if (g > 0 && Math.abs(q.lines[i].size - bodySize) < 1) inGaps.push(g); }
-    const lineIn = inGaps.length >= 2 ? median(inGaps) : bodySize * 1.15;
+    const inGaps = [], body = paras.filter((q) => !q.edge);
+    for (const q of body) for (let i = 1; i < q.lines.length; i++) { const g = q.lines[i].y - q.lines[i - 1].y; if (g > 0 && Math.abs(q.lines[i].size - bodySize) < 1) inGaps.push(g); }
+    // координаты в PDF часто округлены (шаг то 30, то 30,75 пт): середина списка ошибается на полпункта, и за страницу набегает
+    // лишняя строка — берём среднее по обычным промежуткам
+    const usual = (a) => { const m = median(a), b = a.filter((v) => Math.abs(v - m) <= 0.9); return b.length ? b.reduce((p, q) => p + q, 0) / b.length : m; };
+    const lineIn = inGaps.length >= 2 ? usual(inGaps) : bodySize * 1.15;
     const paraGaps = [];
-    for (let i = 1; i < paras.length; i++) { const a = paras[i - 1].lines.at(-1), b = paras[i].lines[0]; const g = b.y - a.y - lineIn; if (g > 0 && g < lineIn * 3 && Math.abs(a.size - bodySize) < 1 && Math.abs(b.size - bodySize) < 1) paraGaps.push(g); }
-    const yTop = Math.min(textLines[0].y - textLines[0].size, ...tables.map((t) => t.y0)), yBot = Math.max(textLines.at(-1).y, ...tables.map((t) => t.y1), ...crops.map((m) => m.y + m.h)); // картинки тоже заполняют лист
-    const top = Math.max(18, yTop), bottom = Math.max(18, H - yBot);
-    const minX = Math.min(...textLines.map((l) => l.x0), ...tables.map((t) => t.x0)), maxX = Math.max(right, ...textLines.map((l) => l.x1));
+    for (let i = 1; i < body.length; i++) { const a = body[i - 1].lines.at(-1), b = body[i].lines[0]; const g = b.y - a.y - lineIn; if (g > 0 && g < lineIn * 3 && Math.abs(a.size - bodySize) < 1 && Math.abs(b.size - bodySize) < 1) paraGaps.push(g); }
+    const yTop = Math.min(textLines[0].y - textLines[0].size, ...tables.map((t) => t.y0)), yBot = Math.max(textLines.at(-1).y, ...tables.map((t) => colY(t.y0, t.x0, t.x1) + t.y1 - t.y0), ...crops.map((m) => colY(m.y, m.x, m.x + m.w) + m.h)); // картинки тоже заполняют лист; место — как у уже сдвинутых строк
+    const top = Math.max(18, yTop), bottom = Math.max(18, H - (colY.moved ? yBot - colY.moved : yBot));
+    // две колонки: правая перенесена под левую — правое поле считаем по исходному краю текста
+    const minX = Math.min(...textLines.map((l) => l.x0), ...tables.map((t) => t.x0)), maxX = Math.max(right, ...textLines.map((l) => l.x1), colY.xMax || 0);
+    // 2 % ширины справа — запас: ширина строки в Word чуть другая, и последнее слово уходило бы на новую строку
     // последнее число — насколько заполнен лист: короткая страница значит, что автор сам начал новую
-    const meta = [vp.width, H, Math.max(18, minX), Math.max(18, vp.width - maxX), top, Math.min(bottom, 57), median(paraGaps) || 0, lineIn / bodySize, yBot / H].map((v) => Math.round(v * 100) / 100);
+    const meta = [vp.width, H, Math.max(18, minX), Math.max(18, vp.width - maxX - (maxX - minX) * 0.02), top, Math.min(bottom, 57), usual(paraGaps) || 0, lineIn / bodySize, (yBot - (colY.moved || 0)) / H].map((v) => Math.round(v * 1000) / 1000);
     blocks.unshift({ y: -1, html: `<meta data-bc-page="${meta.join(',')}">` });
   }
   return blocks.map((b) => b.html).join('\n');
+}
+
+const PAGE_NUMBER = /^[-–—\s]*\d{1,4}[-–—\s]*$/;
+/** Строки у верхнего и нижнего края листа (до двух), отделённые от текста промежутком больше обычного */
+function edgeLines(lines, sheetY, H) {
+  const rows = [];
+  for (const l of lines) { const r = rows.at(-1); if (r && Math.abs(l.y - r[0].y) < 3) r.push(l); else rows.push([l]); }
+  const steps = rows.slice(1).map((r, i) => r[0].y - rows[i][0].y).filter((g) => g > 0).sort((a, b) => a - b);
+  const step = steps[Math.floor(steps.length / 2)] || 0, usual = (s) => Math.max(Math.min(step, s * 2), s * 1.2); // на листе с одной таблицей строк мало, и шаг не узнать
+  const pick = (order, near) => {
+    for (let n = Math.min(order.length > 3 ? 2 : 1, order.length - 1); n > 0; n--) {
+      const a = order[n - 1], b = order[n], size = Math.max(a[0].size, b[0].size);
+      if (order.slice(0, n).every((r) => near(sheetY(r[0]))) && Math.abs(sheetY(b[0]) - sheetY(a[0])) > usual(size) * (Math.abs(a[0].x0 - b[0].x0) > size || Math.abs(a[0].size - b[0].size) > 1 ? 1.2 : 1.45)) return order.slice(0, n).flat();
+    }
+    return [];
+  };
+  return { top: pick(rows, (y) => y < H * 0.12), bottom: pick([...rows].reverse(), (y) => y > H * 0.88).sort((a, b) => a.y - b.y) };
 }
 
 /** Имя шрифта PDF → гарнитура для Word */
@@ -2026,24 +3116,134 @@ async function* djvuPages(file) {
   }
 }
 
-const pagesOf = (file, ext, opt) => (ext === 'pdf' ? pdfPages(file, 1700, opt) : djvuPages(file));
+const pagesOf = (file, ext, opt) => (ext === 'pdf' ? pdfPages(file, 1700, opt) : ext === 'xps' ? xpsPages(file) : djvuPages(file));
+
+/**
+ * Метки листов: номер страницы, с которой начинается лист другого размера → метка (размер, поля). Поля берём с первой обычной
+ * страницы этого размера, верхнее — по страницам, где текст начинается выше: у первой страницы над заголовком бывает лишний отступ.
+ */
+function sheetMetas(pages) {
+  const out = new Map();
+  let group = null;
+  const close = () => {
+    if (!group) return;
+    const usual = group.metas.filter((m) => !m[10]), main = [...(usual[0] || group.metas[0])];
+    const tops = usual.map((m) => m[4]).sort((a, b) => a - b);
+    // лишний отступ первой страницы остаётся отступом перед её первым абзацем
+    if (tops.length > 1) { const top = Math.min(main[4], tops[Math.floor((tops.length - 1) / 4)]); main[9] = usual[0] === group.metas[0] ? Math.round((main[4] - top) * 100) / 100 : 0; main[4] = top; }
+    out.set(group.from, `<meta data-bc-page="${main.join(',')}">\n`);
+  };
+  pages.forEach((h, i) => {
+    const mm = h.match(/^\s*<meta data-bc-page="([\d.,-]*)">/);
+    if (!mm) return;
+    const m = mm[1].split(',').map(Number);
+    if (!(m[0] > 0)) return;
+    if (group && Math.abs(group.metas[0][0] - m[0]) <= m[0] * 0.03 && Math.abs(group.metas[0][1] - m[1]) <= m[1] * 0.03) { group.metas.push(m); return; }
+    close();
+    group = { from: group ? i : 0, metas: [m] };
+  });
+  close();
+  return out;
+}
+
+const HF_PAGE = '\uE001', HF_TOTAL = '\uE002'; // место номера страницы и числа страниц в тексте колонтитула
+/**
+ * Колонтитулы: крайняя строка листа, которая повторяется на большинстве страниц дословно или с номером, растущим вместе со страницей.
+ * Со страниц такие строки убираются, а разметка для DOCX возвращается отдельно; остальные крайние строки остаются в тексте.
+ */
+function runningTitles(pages) {
+  const found = [3, 4].map((kind) => pages.map((h, i) => {
+    const m = new RegExp(`<meta data-bc-page="-${kind},(\\d),([\\d.]+),([\\d.]+)">\\n((?:[^\\n]*(?:\\n|$)){1,4})`).exec(h);
+    if (!m) return null;
+    const html = m[4].split('\n').slice(0, +m[1]);
+    return { i, mark: m[0].slice(0, m[0].length - m[4].length), html, top: +m[2], bottom: +m[3], text: html.map((x) => x.replace(/<[^>]+>/g, '')).join('\n') };
+  }));
+  if (!found.flat().some(Boolean)) return { pages, xml: '' };
+  // номер первой страницы: чаще всего встречающаяся разность «число в строке − порядковый номер»
+  const diff = new Map();
+  for (const e of found.flat()) if (e) for (const n of new Set((e.text.match(/\d{1,4}/g) || []).map((x) => +x - e.i))) diff.set(n, (diff.get(n) || 0) + 1);
+  const best = [...diff].sort((a, b) => b[1] - a[1])[0], from = best && best[1] > 1 ? best[0] : null;
+  const total = String(pages.length);
+  const mask = (e, s) => s.replace(new RegExp(`((?:из|of|/)\\s*)${total}(?!\\d)`, 'gi'), `$1${HF_TOTAL}`).replace(/\d{1,4}/g, (n) => (from !== null && +n - e.i === from ? HF_PAGE : n));
+  const out = pages.slice();
+  let xml = '', numbered = false;
+  found.forEach((list, k) => {
+    const count = new Map();
+    for (const e of list) if (e) { e.key = mask(e, e.text); count.set(e.key, (count.get(e.key) || 0) + 1); }
+    const top = [...count].sort((a, b) => b[1] - a[1])[0];
+    const key = top && top[1] >= Math.max(2, (pages.length - 1) * 0.6) ? top[0] : null;
+    let sample = null;
+    for (const e of list) {
+      if (!e) continue;
+      const running = e.key === key, block = e.html.join('\n');
+      if (running) sample = sample || e;
+      const stay = running ? [] : e.html.filter((x) => !PAGE_NUMBER.test(x.replace(/<[^>]+>/g, '')));
+      let h = out[e.i].replace(e.mark + block, () => stay.join('\n')).replace(/\n{2,}/g, '\n');
+      // строка осталась в тексте — поле листа начинается с неё
+      if (stay.length) h = h.replace(/^(\s*<meta data-bc-page=")([^"]*)/, (m, a, v) => {
+        const p = v.split(',').map(Number);
+        if (!(p[0] > 0)) return m;
+        if (k === 0) p[4] = Math.max(18, Math.min(p[4], e.top)); else { p[5] = Math.max(18, Math.min(p[5], e.bottom)); p[8] = Math.max(p[8], Math.round((1 - e.bottom / p[1]) * 1000) / 1000); }
+        return a + p.join(',');
+      });
+      out[e.i] = h;
+    }
+    if (!sample) return;
+    // на странице с заголовком промежуток под колонтитулом другой: узнаём строку по тексту, поле берём с обычной страницы
+    const margin = +(/^\s*<meta data-bc-page="([^"]*)/.exec(pages[sample.i]) || ['', ''])[1].split(',')[k ? 5 : 4];
+    list.forEach((e, i) => {
+      if (e && e.key === key) return;
+      const L = out[i].split('\n'), step = k ? -1 : 1;
+      let at = k ? L.length - 1 : 0;
+      while (L[at] !== undefined && /^\s*(<meta [^>]*>\s*)?$/.test(L[at])) at += step;
+      if (L[at] === undefined || mask({ i }, L[at].replace(/<[^>]+>/g, '')) !== key) return;
+      L.splice(at, 1);
+      list[i] = { i, key };
+      out[i] = L.join('\n').replace(/^(\s*<meta data-bc-page=")([^"]*)/, (m, a, v) => { const p = v.split(','); if (margin > 0 && p[0] > 0) p[k ? 5 : 4] = margin; return a + p.join(','); });
+    });
+    if (key.includes(HF_PAGE)) numbered = true;
+    const body = sample.html.map((x) => x.replace(/(^|>)([^<]+)/g, (m, a, s) => a + mask(sample, s))).join('\n');
+    const first = !list[0] || list[0].key !== key ? 1 : 0; // на первой странице (титуле) колонтитула нет
+    xml += `<meta data-bc-page="-${k + 3},${k ? sample.bottom : sample.top},${first}">\n${body}\n`;
+  });
+  return { pages: out, xml: xml && `${xml}<meta data-bc-page="-5,${numbered ? from : 1}">\n` };
+}
 
 /**
  * Страницы → один документ. Абзац, разорванный границей страницы («…и по-» | «луавтоматического…»),
  * склеивается. В книге (много таких разрывов) разрывы страниц не ставятся: текст идёт сплошным потоком,
  * иначе в Word каждая маленькая страница книги заканчивается пустым местом.
  */
-function joinPages(pages) {
-  const out = [], metas = [], fullAt = [];
+function joinPages(source, docx) {
+  const { pages, xml } = runningTitles(source);
+  // в DOCX колонтитулы — настоящие; в остальных форматах — один раз (верхний в начале, нижний в конце), а строка с номером страницы не нужна
+  const once = (kind) => { const m = new RegExp(`<meta data-bc-page="-${kind},[^>]*>\\n([\\s\\S]*?)<meta `).exec(xml); return m ? m[1].split('\n').filter((x) => !x.includes(HF_PAGE)).join('\n') : ''; };
+  const titles = docx ? xml : once(3), ending = docx ? '' : once(4);
+  const out = [], fullAt = [], newSheet = new Set(), sheets = sheetMetas(pages);
+  let pageNo = 0, lastCols = null; // промежуток и ширина последних колонок
   let merges = 0;
   const marked = pages.some((h) => /[⁣⁤]/.test(h));
   for (let h of pages) {
     // сведения о листе (размер, поля) — отдельно; в документ идут только с первой страницы
     const mm = h.match(/^\s*<meta data-bc-page="([^"]*)">\s*/);
-    if (mm) { h = h.slice(mm[0].length); metas.push(mm[0]); }
+    if (mm) h = h.slice(mm[0].length);
     const fill = mm ? +mm[1].split(',')[8] : 1;
+    // лист другого размера или повёрнутый — в Word это свой раздел, с новой страницы
+    const own = sheets.get(pageNo++);
+    const opened = [...h.matchAll(/<meta data-bc-page="-2,([\d.,]+)">/g)].pop(), was = lastCols, geo = opened && opened[1].split(',').map(Number);
+    if (own && out.length) { lastCols = geo || null; out.push(own + h); fullAt.push(fill); newSheet.add(out.length - 1); continue; }
+    // колонки продолжаются на следующей странице — это один раздел: метки «конец» и «начало» на стыке не нужны
+    const prevCols = out.length && /<meta data-bc-page="-1,[01]">\s*$/.test(out[out.length - 1]) && /^\s*<meta data-bc-page="-2,([\d.,]+)">\s*/.exec(h);
+    if (geo) lastCols = geo;
+    if (prevCols && was) {
+      const a = was, b = prevCols[1].split(',').map(Number);
+      if (a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) < 25)) {
+        out[out.length - 1] = out[out.length - 1].replace(/\s*<meta data-bc-page="-1,[01]">\s*$/, '');
+        h = h.slice(prevCols[0].length);
+      }
+    }
     const prev = out[out.length - 1];
-    const m = h.match(/^\s*<p>([\s\S]*?)<\/p>/);
+    const m = h.match(/^\s*<p(?: style="(?:text-align:justify)?;?(?:margin-left:[\d.]+pt)?")?>([\s\S]*?)<\/p>/); // с красной строки начинается новый абзац
     if (prev != null && m && /<\/p>\s*$/.test(prev)) {
       const tail = prev.replace(/<\/p>\s*$/, '').replace(/<[^>]+>/g, '');
       const head = m[1].replace(/<[^>]+>/g, '').trimStart();
@@ -2052,8 +3252,9 @@ function joinPages(pages) {
         const hyph = /[a-zа-яё]-$/i.test(tail.trimEnd());
         // «буква | буква» на стыке страниц — возможно, перенос без дефиса: решит словарь документа
         const sep = hyph ? '' : marked && /[a-zа-яё]$/i.test(tail.trimEnd()) ? '⁤' : ' ';
-        out[out.length - 1] = prev.replace(/\s*<\/p>\s*$/, '').replace(/-$/, hyph ? '' : '-') + sep + m[1].trimStart() + '</p>' + h.slice(m[0].length);
+        out[out.length - 1] = prev.replace(/\s*<\/p>\s*$/, '').replace(/-((?:<\/[^>]+>)*)$/, hyph ? '$1' : '-$1') + sep + m[1].trimStart() + '</p>' + h.slice(m[0].length);
         merges++;
+        fullAt[fullAt.length - 1] = fill; // дальше важно, где кончилась эта страница
         continue;
       }
     }
@@ -2063,8 +3264,10 @@ function joinPages(pages) {
   const book = pages.length > 3 && merges >= (pages.length - 1) * 0.15;
   // разрыв страницы — только после листа, который кончается заметно раньше низа (так задумал автор);
   // после полного листа текст просто продолжается, иначе в Word появятся полупустые страницы
-  const joined = out.map((h, i) => (i ? (book || (fullAt[i - 1] || 1) > 0.78 ? '\n' : '\n<hr>\n') : '') + h).join('');
-  return resolveLineBreaks((metas[0] || '') + joined);
+  // лист с одними картинками — отдельная страница: иначе в Word фото с разных страниц встают на одну
+  const figure = out.map((h) => /<img\b/.test(h) && !h.replace(/<[^>]+>/g, '').trim());
+  const joined = out.map((h, i) => (i ? (book || newSheet.has(i) || (!figure[i - 1] && !figure[i] && (fullAt[i - 1] || 1) > 0.78) ? '\n' : '\n<hr>\n') : '') + h).join('');
+  return resolveLineBreaks((sheets.get(0) || '') + titles + (titles && !docx ? '\n' : '') + joined + (ending && '\n' + ending));
 }
 
 /**
@@ -2072,19 +3275,31 @@ function joinPages(pages) {
  * «позволяют⁤получать» → «позволяют получать». Решаем по словарю этого же документа:
  * слово целиком встречается в тексте — перенос; обе части — обычные слова — пробел; иначе — по геометрии строки.
  */
+const WORD_PREFIX = /^(про|раз|рас|вы|пре|пере|воз|вос|ис|низ|меж)$/; // приставки: отдельным словом на конце строки почти не бывают
 function resolveLineBreaks(html) {
   if (!/[⁣⁤]/.test(html)) return html;
   const vocab = new Set(), prefixes = new Set();
-  const plain = html.replace(/<[^>]+>/g, ' ').replace(/[a-zа-яё]+[⁣⁤][a-zа-яё]+/gi, ' ').toLowerCase();
+  const plain = html.replace(/[a-zа-яё]+(?:<[^>]*>)*[⁣⁤](?:<[^>]*>)*[a-zа-яё]+/gi, ' ').replace(/<[^>]+>/g, ' ').toLowerCase();
   for (const w of plain.match(/[a-zа-яё]+/g) || []) {
     if (vocab.has(w)) continue;
     vocab.add(w);
     for (let i = 3; i < w.length; i++) prefixes.add(w.slice(0, i));
   }
-  return html.replace(/([a-zа-яё]+)([⁣⁤])([a-zа-яё]+)/gi, (m, a, mark, b) => {
-    const A = a.toLowerCase(), B = b.toLowerCase(), join = a + b, space = `${a} ${b}`;
+  // одна и та же пара на стыке 3 раза и больше — повторяющаяся строка из двух слов, а не перенос слова
+  const pairs = new Map();
+  for (const m of html.matchAll(/([a-zа-яё]+)(?:<[^>]*>)*[⁣⁤](?:<[^>]*>)*([a-zа-яё]+)/gi)) { const k = (m[1] + ' ' + m[2]).toLowerCase(); pairs.set(k, (pairs.get(k) || 0) + 1); }
+  // у строк со своим шрифтом между половинами стоят теги: «мягких</span>⁣<span…>французских»
+  return html.replace(/([a-zа-яё]+)((?:<[^>]*>)*)([⁣⁤])((?:<[^>]*>)*)([a-zа-яё]+)/gi, (m, a, t1, mark, t2, b) => {
+    const A = a.toLowerCase(), B = b.toLowerCase(), join = a + t1 + t2 + b, space = `${a} ${t1}${t2}${b}`;
     if (vocab.has(A + B)) return join;                      // слово целиком есть в тексте
+    if (pairs.get(A + ' ' + B) >= 3) return space;
     const va = vocab.has(A), vb = vocab.has(B);
+    // строка короче ровно на дефис — почти всегда перенос (в проверенной книге — 368 случаев из 371); в словарь
+    // попадают и обрывки («барабан | ных»), поэтому известная вторая часть ещё не повод ставить пробел
+    if (mark === '⁣') {
+      if (!va && !(vb && A.length >= 8 && B.length >= 6)) return join;
+      if (WORD_PREFIX.test(A) || (va && !vb && (A.length <= 4 || B.length <= 4))) return join;
+    }
     if (va && vb) return space;                             // два обычных слова
     if (va && B.length <= 3 && /[а-яё]/i.test(B) && A.length >= 3) return join;                   // окончание: «сопровождает|ся»
     // «назна|чают» — есть «назначение», «назначать»; целое первое слово («с | помощью») склеиваем, только если строка короче на дефис
@@ -2094,11 +3309,22 @@ function resolveLineBreaks(html) {
   }).replace(/⁣/g, '').replace(/⁤/g, ' ');
 }
 
+/** Сколько страниц сжимать одновременно: пределы — в perf-config.js */
+function encodeThreads() {
+  const lim = (typeof PERF_CONFIG !== 'undefined' && PERF_CONFIG.pdfReadThreads) || { reserveCores: 1, maxDesktop: 2 };
+  return IS_IOS ? 1 : Math.max(1, Math.min(IS_PHONE ? 2 : lim.maxDesktop, (navigator.hardwareConcurrency || 2) - lim.reserveCores));
+}
+
 /** Страницы → картинки (одна страница — один файл, несколько — ZIP). */
 async function pagesToImages(file, ext, target, opts, onProgress, onStatus) {
   const type = MIME[target];
+  const auto = target !== 'png' && opts.quality >= 1 && (target !== 'webp' || CAN_WEBP);
   const files = [];
-  for await (const pg of pagesOf(file, ext)) {
+  // страницы сжимаются одновременно в нескольких потоках — столько же, сколько у чтения PDF; на телефоне не больше двух (память)
+  const threads = encodeThreads();
+  const busy = new Set();
+  let failed = null, done = 0;
+  for await (const pg of pagesOf(file, ext, { dpi: 200, draw: true })) {
     onStatus(`Страница ${pg.index} из ${pg.total}…`);
     const c = await pg.canvas();
     if (target === 'jpg') { // JPG без прозрачности
@@ -2107,11 +3333,22 @@ async function pagesToImages(file, ext, target, opts, onProgress, onStatus) {
       ctx.fillStyle = '#fff';
       ctx.fillRect(0, 0, c.width, c.height);
     }
-    files.push({ index: pg.index, total: pg.total, blob: await canvasToBlob(c, type, opts.quality) });
-    c.width = c.height = 0;
+    // PNG страниц через OxiPNG — в 2–3 раза меньше; JPG/WEBP страниц почти не выигрывают, а времени уходит больше
+    const job = (async () => {
+      const blob = (target === 'png' && await codecEncode(c, target, undefined, { threads })) || (auto ? (await fitQuality(c, type, file.size / pg.total * 1.05)).blob : await canvasToBlob(c, type, opts.quality));
+      files.push({ index: pg.index, blob });
+      c.width = c.height = 0;
+      onProgress(++done / pg.total);
+    })().catch((e) => { failed = failed || e; }).finally(() => busy.delete(job));
+    busy.add(job);
+    // огромные листы (чертежи) — по одному, остальные — по числу потоков
+    while (busy.size >= (c.width * c.height > 12e6 ? 1 : threads)) await Promise.race(busy);
+    if (failed) throw failed;
     if (pg.release) pg.release();
-    onProgress(pg.index / pg.total);
   }
+  await Promise.all(busy);
+  if (failed) throw failed;
+  files.sort((a, b) => a.index - b.index);
   if (files.length === 1) return files[0].blob;
   await loadLib('jszip');
   const zip = new JSZip();
@@ -2137,7 +3374,7 @@ async function pagesToPdf(file, ext, opts, onProgress, onStatus) {
       c.width = c.height = 0;
       c = s;
     }
-    pdf.add(c, Math.min(opts.quality, 0.75), c.width / 1700 * 595); // ширина страницы ≈ A4
+    pdf.add(c, opts.quality || 0.92, c.width / 1700 * 595); // ширина страницы ≈ A4
     c.width = c.height = 0;
     if (pg.release) pg.release();
     onProgress(pg.index / pg.total * 0.95);
@@ -2153,6 +3390,10 @@ async function pagesToPdf(file, ext, opts, onProgress, onStatus) {
 async function pdfToXlsx(file, onProgress, onStatus) {
   const pdfjs = await getPdfJs();
   const pdf = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()), ...PDFJS_OPTS() }).promise;
+  try { return await pdfDocToXlsx(pdfjs, pdf, onProgress, onStatus); } finally { pdf.destroy().catch(() => {}); } // закрываем поток pdf.js
+}
+
+async function pdfDocToXlsx(pdfjs, pdf, onProgress, onStatus) {
   await loadLib('xlsx');
   const wb = XLSX.utils.book_new();
   const toCell = (s) => {
@@ -2162,11 +3403,47 @@ async function pdfToXlsx(file, onProgress, onStatus) {
     return t;
   };
   let anyText = false, ocrPages = 0;
+  // сканы (страницы без текста) распознаём заранее и одновременно в нескольких потоках, а не по одной
+  const scanPages = [], textOf = new Map(); // текст страниц запоминаем: второй раз не разбираем
+  for (let p = 1; p <= pdf.numPages; p++) {
+    onStatus(`Чтение: страница ${p} из ${pdf.numPages}…`);
+    const tc = await pdfText(await pdf.getPage(p));
+    textOf.set(p, tc);
+    if (!tc.items.some((it) => it.str && it.str.trim())) scanPages.push(p);
+  }
+  const ocrJobs = new Map();
+  if (scanPages.length) {
+    if (!ocrWorkerPromise) onStatus('Загрузка модуля распознавания текста (один раз)…');
+    const runner = await ocrRunner(scanPages.length);
+    let ocrDone = 0;
+    for (const p of scanPages) {
+      const job = runner.run(async (worker) => {
+        const page = await pdf.getPage(p);
+        const vp = page.getViewport({ scale: 1 });
+        const c = await renderPdfPage(page, 2000);
+        const k = vp.width / c.width;
+        const segs = imageSegments(canvasLum(c), k);
+        // линии таблицы стираем: иначе распознавание принимает их за «|», «[» и путает цифры рядом
+        const g = c.getContext('2d');
+        g.fillStyle = '#fff';
+        for (const sgm of segs.hs) g.fillRect(sgm.a / k - 1, sgm.y / k - 2, (sgm.b - sgm.a) / k + 2, 4);
+        for (const sgm of segs.vs) g.fillRect(sgm.x / k - 2, sgm.a / k - 1, 4, (sgm.b - sgm.a) / k + 2);
+        const { data } = await worker.recognize(c, {}, { text: true, blocks: true, hocr: false, tsv: false });
+        c.width = c.height = 0;
+        onStatus(`Распознавание таблиц: готово ${++ocrDone} из ${scanPages.length}…`);
+        return { data, segs, k };
+      });
+      job.catch(() => {}); // ошибку покажет основной цикл
+      ocrJobs.set(p, job);
+    }
+  }
   for (let p = 1; p <= pdf.numPages; p++) {
     onStatus(`Таблицы: страница ${p} из ${pdf.numPages}…`);
     const page = await pdf.getPage(p);
     const vp = page.getViewport({ scale: 1 });
-    let items = (await page.getTextContent()).items
+    const tcp = textOf.get(p) || await pdfText(page);
+    textOf.delete(p);
+    let items = tcp.items
       .filter((it) => it.str && it.str.trim())
       .map((it) => {
         const tx = pdfjs.Util.transform(vp.transform, it.transform);
@@ -2177,22 +3454,15 @@ async function pdfToXlsx(file, onProgress, onStatus) {
     let segs = null;
     if (!items.length) {
       // скан: распознаём слова с их положением
-      onStatus(`Распознавание таблицы: страница ${p} из ${pdf.numPages}…`);
-      const c = await renderPdfPage(page, 2000);
-      const k = vp.width / c.width;
-      segs = imageSegments(c, k);
-      // линии таблицы стираем: иначе распознавание принимает их за «|», «[» и путает цифры рядом
-      const g = c.getContext('2d');
-      g.fillStyle = '#fff';
-      for (const sgm of segs.hs) g.fillRect(sgm.a / k - 1, sgm.y / k - 2, (sgm.b - sgm.a) / k + 2, 4);
-      for (const sgm of segs.vs) g.fillRect(sgm.x / k - 2, sgm.a / k - 1, 4, (sgm.b - sgm.a) / k + 2);
-      const worker = await getOcrWorker();
-      const { data } = await worker.recognize(c, {}, { text: true, blocks: true });
+      // результат уже распознаётся в фоне (см. выше)
+      if (!ocrJobs.has(p)) continue;
+      const job = await ocrJobs.get(p);
+      const { data, k } = job;
+      segs = job.segs;
       const words = data.words || (data.blocks || []).flatMap((b) => b.paragraphs.flatMap((pp) => pp.lines.flatMap((l) => l.words)));
       items = words.filter((w) => w.text && w.text.trim() && w.confidence > 25 && !/^[|{}[\]_\-—–=~.:;,'"`]+$/.test(w.text.trim()))
         .map((w) => ({ s: w.text.trim().replace(/^[|[\]{}]+|[|[\]{}]+$/g, ''), x: w.bbox.x0 * k, y: w.bbox.y1 * k, w: (w.bbox.x1 - w.bbox.x0) * k, h: Math.max(4, (w.bbox.y1 - w.bbox.y0) * k) }))
         .filter((it) => it.s);
-      c.width = c.height = 0;
       if (items.length) ocrPages++;
     } else {
       try { segs = pdfSegments(uprightOps(await page.getOperatorList(), pdfUpright(vp)), vp.height); } catch { segs = null; }
@@ -2202,7 +3472,9 @@ async function pdfToXlsx(file, onProgress, onStatus) {
     // таблицы с рамками → отдельные листы с объединёнными ячейками
     if (segs) {
       const grid = gridTables(segs.hs, segs.vs, items.map((it) => ({ str: it.s, x: it.x, y: it.y, w: it.w, size: it.h, bold: false })));
-      if (grid.tables.length) {
+      // фото даёт «сетку» из сотен пустых клеток — это не таблица
+      const real = (t) => { const cells = t.rows.flat().filter(Boolean); const all = t.rows.length * t.rows[0].length; return all < 200 || cells.filter((c) => c.text).length >= all * 0.02; };
+      if (grid.tables.some(real)) {
         grid.tables.forEach((t, ti) => {
           const aoa = t.rows.map((r) => r.map((c) => (c ? toCell(c.text) : '')));
           const ws = XLSX.utils.aoa_to_sheet(aoa);
@@ -2248,7 +3520,7 @@ async function pdfToXlsx(file, onProgress, onStatus) {
     onProgress(p / pdf.numPages);
   }
   if (!anyText) throw new Error('Текст не найден — даже распознавание ничего не нашло.');
-  return { blob: new Blob([XLSX.write(wb, { type: 'array', bookType: 'xlsx' })], { type: MIME.xlsx }), ext: 'xlsx', note: `${wb.SheetNames.length} лист(ов)${ocrPages ? `, распознано стр.: ${ocrPages}` : ''}` };
+  return { blob: new Blob([XLSX.write(wb, { type: 'array', bookType: 'xlsx', compression: true })], { type: MIME.xlsx }), ext: 'xlsx', note: `${wb.SheetNames.length} лист(ов)${ocrPages ? `, распознано стр.: ${ocrPages}` : ''}` };
 }
 
 /** Фото или скан таблицы → Excel: картинка становится страницей PDF без текста, дальше — распознавание с сеткой */
@@ -2263,11 +3535,12 @@ async function imageToXlsx(file, ext, opts, onProgress, onStatus) {
 /** Какую долю страницы занимают картинки (скан — одна картинка на весь лист) → { cover, count } */
 async function pdfImageCover(page) {
   try {
-    const OPS = pdfjsLib.OPS, ops = await page.getOperatorList();
+    // intent 'print' — тот же список операций, что потом рисует renderPdfPage: pdf.js не разбирает страницу дважды
+    const OPS = pdfjsLib.OPS, ops = await page.getOperatorList({ intent: 'print' });
     const v = page.getViewport({ scale: 1 }), area = v.width * v.height;
     const mul = (m, n) => [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3], m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]];
     // начальная матрица — от листа PDF к листу на экране: учитывает поворот страницы и сдвиг начала координат
-    let ctm = v.transform.slice(), best = 0, count = 0;
+    let ctm = v.transform.slice(), best = 0, count = 0, native = 0;
     const rects = [];
     const st = [];
     for (let i = 0; i < ops.fnArray.length; i++) {
@@ -2281,6 +3554,7 @@ async function pdfImageCover(page) {
         // площадь картинки на листе (с учётом поворота)
         const w = Math.hypot(ctm[0], ctm[1]), h = Math.hypot(ctm[2], ctm[3]);
         if (w * h > area * 0.01) {
+          native = Math.max(native, ops.argsArray[i][1] / Math.max(1, w), ops.argsArray[i][2] / Math.max(1, h));
           count++; best = Math.max(best, Math.min(1, (w * h) / area));
           // рамка на листе (сверху вниз, в pt): углы единичного квадрата картинки
           const pts = [[0, 0], [1, 0], [0, 1], [1, 1]].map(([u, q]) => [ctm[0] * u + ctm[2] * q + ctm[4], ctm[1] * u + ctm[3] * q + ctm[5]]);
@@ -2289,7 +3563,11 @@ async function pdfImageCover(page) {
         }
       }
     }
-    return { cover: best, count, rects };
+    // на странице только картинки: рисовать её подробнее, чем они сами, незачем — деталей не прибавится, только вес. native — их точек на pt
+    // контур в pdf.js 6 всегда приходит через constructPath (отдельная fill — пустая); текст из одних пробелов не виден
+    const drawn = [OPS.constructPath, OPS.shadingFill, OPS.paintImageMaskXObject, OPS.paintImageMaskXObjectGroup, OPS.paintImageMaskXObjectRepeat];
+    const seen = (f, i) => drawn.includes(f) || (f === OPS.showText && (ops.argsArray[i][0] || []).some((g) => g && typeof g === 'object' && String(g.unicode || '?').trim()));
+    return { cover: best, count, rects, native: ops.fnArray.some(seen) ? 0 : native };
   } catch { return { cover: 1, count: 1, rects: [] }; }
 }
 
@@ -2323,6 +3601,7 @@ function inkOutside(c, pageWpt, rects) {
   g.fillStyle = '#fff';
   for (const [x0, y0, x1, y1] of rects) g.fillRect(x0 / pt - 2, y0 / pt - 2, (x1 - x0) / pt + 4, (y1 - y0) / pt + 4);
   const d = g.getImageData(0, 0, W, H).data, gap = Math.max(2, Math.round(12 / pt)), out = [];
+  s.width = s.height = 0; // холсты освобождаем сразу: в Safari на iPhone общий предел памяти на них
   let box = null, blank = 0;
   const flush = () => { if (box && (box[2] - box[0] >= 3 || box[3] - box[1] >= 3)) out.push([Math.max(0, box[0] - 1) * pt, Math.max(0, box[1] - 1) * pt, Math.min(W, box[2] + 2) * pt, Math.min(H, box[3] + 2) * pt]); box = null; };
   for (let y = 0; y < H; y++) {
@@ -2340,21 +3619,25 @@ function inkOutside(c, pageWpt, rects) {
  * Страница-рисунок (фото, графики) → картинки в документ: белые поля обрезаются, рисунки, разделённые
  * пустой полосой, становятся отдельными картинками своего настоящего размера.
  */
+function cutFigureHtml(c, pageWpt, [x0, y0, x1, y1]) {
+  const k = c.width / pageWpt;
+  const sx = Math.max(0, Math.floor(x0 * k)), sy = Math.max(0, Math.floor(y0 * k));
+  const sw = Math.max(1, Math.min(c.width - sx, Math.ceil((x1 - x0) * k))), sh = Math.max(1, Math.min(c.height - sy, Math.ceil((y1 - y0) * k)));
+  const cut = document.createElement('canvas'); cut.width = sw; cut.height = sh;
+  cut.getContext('2d').drawImage(c, sx, sy, sw, sh, 0, 0, sw, sh);
+  const wPx = Math.round((x1 - x0) * 96 / 72), hPx = Math.round((y1 - y0) * 96 / 72);
+  const mid = (x0 + x1) / 2 / pageWpt, src = cut.toDataURL('image/jpeg', 0.9);
+  cut.width = cut.height = 0;
+  return `<p${Math.abs(mid - 0.5) < 0.06 && x1 - x0 < pageWpt * 0.7 ? ' style="text-align:center"' : ''}><img src="${src}" width="${wPx}" height="${hPx}"></p>`;
+}
+
 function pageFiguresHtml(c, pageWpt, rects) {
   // рамки картинок известны из PDF — вырезаем ровно их (рисунок с белыми местами внутри не режется на куски)
   if (rects && rects.length) {
     const k = c.width / pageWpt;
     // к рамкам добавляем то, что нарисовано линиями вне их (схемы, подписи кривыми, мелкие значки)
     const merged = mergeFigureRects([...rects, ...inkOutside(c, pageWpt, rects)]);
-    return merged.map(([x0, y0, x1, y1]) => {
-      const sx = Math.max(0, Math.floor(x0 * k)), sy = Math.max(0, Math.floor(y0 * k));
-      const sw = Math.max(1, Math.min(c.width - sx, Math.ceil((x1 - x0) * k))), sh = Math.max(1, Math.min(c.height - sy, Math.ceil((y1 - y0) * k)));
-      const cut = document.createElement('canvas'); cut.width = sw; cut.height = sh;
-      cut.getContext('2d').drawImage(c, sx, sy, sw, sh, 0, 0, sw, sh);
-      const wPx = Math.round((x1 - x0) * 96 / 72), hPx = Math.round((y1 - y0) * 96 / 72);
-      const mid = (x0 + x1) / 2 / pageWpt;
-      return `<p${Math.abs(mid - 0.5) < 0.06 && x1 - x0 < pageWpt * 0.7 ? ' style="text-align:center"' : ''}><img src="${cut.toDataURL('image/jpeg', 0.9)}" width="${wPx}" height="${hPx}"></p>`;
-    }).join('\n');
+    return merged.map((r) => cutFigureHtml(c, pageWpt, r)).join('\n');
   }
   const W = 300, H = Math.max(1, Math.round(W * c.height / c.width));
   const s = document.createElement('canvas'); s.width = W; s.height = H;
@@ -2405,10 +3688,10 @@ function pageImageHtml(c) {
   return `<p style="text-align:center"><img src="${c.toDataURL('image/jpeg', 0.85)}" width="${w}" height="${h}"></p>`;
 }
 
-async function pagesToHtml(file, ext, onProgress, onStatus) {
+async function pagesToHtml(file, ext, onProgress, onStatus, images = null) {
   const pages = [];
   let ocrCount = 0, runner = null, pipe = null, done = 0;
-  for await (const pg of pagesOf(file, ext, { parallel: true })) {
+  for await (const pg of pagesOf(file, ext, { parallel: true, images })) {
     const text = pg.text;
     const textless = text.replace(/\s/g, '').length < 10;
     // страница без текста, но и не скан: картинки занимают не весь лист (фото и графики, вставленные в документ)
@@ -2417,8 +3700,8 @@ async function pagesToHtml(file, ext, onProgress, onStatus) {
     if (textless && (pg.textShare >= 0.6 || figures)) {
       // в документе с текстом страница без текста — обложка, рисунок или пустая: вставляем картинкой (распознавать нечего)
       onStatus(`Чтение: страница ${pg.index} из ${pg.total}…`);
-      const c = await pg.canvas();
-      const html = pg.pageW ? pageFiguresHtml(c, pg.pageW, figures ? cover.rects : null) : pageImageHtml(c);
+      const c = await pg.canvas(cover && cover.native);
+      const html = stashImages(pg.pageW ? pageFiguresHtml(c, pg.pageW, figures ? cover.rects : null) : pageImageHtml(c), images);
       c.width = c.height = 0;
       const idx = pages.length;
       pages.push(html);
@@ -2428,26 +3711,30 @@ async function pagesToHtml(file, ext, onProgress, onStatus) {
     if (text.replace(/\s/g, '').length < 10) {
       // скан: распознаём в нескольких потоках, пока следующие страницы уже рисуются
       ocrCount++;
+      const drawing = pg.canvas(); // страница рисуется, пока загружается распознаватель
+      drawing.catch(() => {}); // ошибка дойдёт до await ниже
       if (!runner) {
         if (!ocrWorkerPromise) onStatus('Загрузка модуля распознавания текста (один раз)…');
         // сначала один распознаватель: в книге со сканом-обложкой не ждём загрузки четырёх
         runner = await ocrRunner(1);
-        pipe = orderedPipe(OCR_POOL_SIZE + 1, (i, t) => { if (t != null) pages[i] = typeof t === 'object' ? t.html : textToHtml(t); onProgress(++done / pg.total * 0.9); });
+        pipe = orderedPipe(OCR_POOL_SIZE + 1, (i, t) => { if (t != null) pages[i] = typeof t === 'object' ? stashImages(t.html, images) : ocrTextToHtml(t); onProgress(++done / pg.total * 0.9); });
         for (let k = 0; k < pages.length; k++) pipe.skip(k, null); // страницы до первого скана уже готовы
       }
-      if (ocrCount >= 3) runner.grow();
+      // весь документ — скан (текста почти нет) и впереди ещё страницы: остальные распознаватели грузим в фоне сразу,
+      // иначе 2–3 страницы шли бы одним потоком; в книге со сканом-обложкой — как раньше, с третьего скана
+      if (ocrCount >= 3 || (pg.index < pg.total && !(pg.textShare > 0.2))) runner.grow();
       onStatus(`Распознавание текста: страница ${pg.index} из ${pg.total}…`);
-      const c = await pg.canvas();
+      const c = await drawing;
       const idx = pages.length;
       pages.push('');
       const pw = pg.pageW;
-      await pipe.submit(idx, runner.run((w) => w.recognize(c)).then(({ data }) => {
+      const oc = ocrSized(c);
+      await pipe.submit(idx, runner.run((w) => w.recognize(oc, {}, OCR_TEXT_ONLY)).then(({ data }) => {
         // распознаватель не уверен (рукопись, фото, схема) — бессмысленный текст не нужен, оставляем страницу картинкой
         const words = (data.text.match(/[A-Za-zА-Яа-яЁё]{3,}/g) || []).length;
-        const out = data.confidence < 55 || words < 3 ? { html: pw ? pageFiguresHtml(c, pw) : pageImageHtml(c) } : data.text;
-        c.width = c.height = 0;
-        return out;
-      }));
+        if (data.confidence < 55 || words < 3) return { html: pw ? pageFiguresHtml(c, pw) : pageImageHtml(c) };
+        return pw ? { html: ocrPageHtml(data, pw / oc.width, pw, pw * oc.height / oc.width, c) } : ocrPageText(data);
+      }).finally(() => { c.width = c.height = 0; if (oc !== c) oc.width = oc.height = 0; }));
       if (pg.release) pg.release();
       continue;
     }
@@ -2456,7 +3743,7 @@ async function pagesToHtml(file, ext, onProgress, onStatus) {
     // PDF с текстовым слоем: абзацы, заголовки и картинки по разметке страницы
     if (pg.html) {
       try { const h = await pg.html(); html = h.trim() ? h : ''; }
-      catch (e) { console.warn('Разметка страницы не удалась, беру просто текст:', e); }
+      catch (e) { if (e && e.fileLost) throw e; console.warn('Разметка страницы не удалась, беру просто текст:', e); }
     }
     if (pg.release) pg.release();
     const idx = pages.length;
@@ -2466,14 +3753,16 @@ async function pagesToHtml(file, ext, onProgress, onStatus) {
   if (pipe) await pipe.done();
   // документ из одних рисунков — тоже документ: картинки попадут в Word, HTML и книги
   if (!pages.join('').replace(/<(?!img\b)[^>]+>/g, '').trim()) throw new Error('Текст не найден — даже распознавание ничего не нашло.');
+  if (images) await lightenImages(images, file.size);
   if (ocrCount) onStatus(`Распознано страниц: ${ocrCount} из ${pages.length}. Сохранение…`);
-  return joinPages(pages.map((h) => h || ''));
+  return joinPages(pages.map((h) => h || ''), !!images);
 }
 
 /* =========================== ЭЛЕКТРОННЫЕ КНИГИ =========================== */
 
 function resolvePath(base, rel) {
-  rel = decodeURIComponent(rel.split('#')[0]);
+  rel = rel.split('#')[0];
+  try { rel = decodeURIComponent(rel); } catch { /* «100%.html» — знак процента как есть */ }
   if (rel.startsWith('/')) return rel.slice(1);
   const parts = base ? base.split('/').filter(Boolean) : [];
   for (const seg of rel.split('/')) {
@@ -2497,7 +3786,7 @@ async function epubToHtml(file) {
   const cont = zip.file('META-INF/container.xml');
   if (!cont) throw new Error('Повреждённый EPUB: нет container.xml.');
   const xml = (s) => new DOMParser().parseFromString(s, 'application/xml');
-  const opfPath = xml(await cont.async('string')).getElementsByTagName('rootfile')[0]?.getAttribute('full-path');
+  const opfPath = xml(await cont.async('string')).getElementsByTagNameNS('*', 'rootfile')[0]?.getAttribute('full-path');
   if (!opfPath || !zip.file(opfPath)) throw new Error('Повреждённый EPUB: не найдено описание книги.');
   const opf = xml(await zip.file(opfPath).async('string'));
   if (opf.getElementsByTagName('encryption').length || zip.file('META-INF/encryption.xml')) {
@@ -2506,21 +3795,42 @@ async function epubToHtml(file) {
   }
   const base = dirOf(opfPath);
   const manifest = {};
-  for (const it of opf.getElementsByTagName('item')) manifest[it.getAttribute('id')] = { href: it.getAttribute('href'), type: it.getAttribute('media-type') || '' };
+  for (const it of opf.getElementsByTagNameNS('*', 'item')) manifest[it.getAttribute('id')] = { href: it.getAttribute('href'), type: it.getAttribute('media-type') || '' };
 
-  const parts = [];
-  for (const ref of opf.getElementsByTagName('itemref')) {
+  const pages = new Map(); // путь → глава
+  for (const ref of opf.getElementsByTagNameNS('*', 'itemref')) {
     const it = manifest[ref.getAttribute('idref')];
     if (!it || !/html/.test(it.type)) continue;
     const path = resolvePath(base, it.href);
     const f = zip.file(path);
-    if (!f) continue;
+    if (!f || pages.has(path)) continue;
     const src = await f.async('string');
     let doc = new DOMParser().parseFromString(src, 'application/xhtml+xml');
     if (doc.getElementsByTagName('parsererror').length) doc = new DOMParser().parseFromString(src, 'text/html');
     const body = doc.getElementsByTagName('body')[0];
-    if (!body) continue;
+    if (body) pages.set(path, { doc, body, n: pages.size + 1 });
+  }
+  // главы сливаются в один текст: метки делаем неповторяющимися, ссылки между главами — внутренними
+  for (const { body, n } of pages.values()) {
+    for (const el of body.querySelectorAll('[id]')) el.setAttribute('id', `bk${n}-${el.getAttribute('id')}`);
+    const first = body.firstElementChild;
+    if (first && !first.getAttribute('id')) first.setAttribute('id', `bk${n}`);
+  }
+  const parts = [];
+  for (const [path, { doc, body, n }] of pages) {
     const dir = dirOf(path);
+    for (const a of body.querySelectorAll('a[href]')) {
+      let [to, id] = a.getAttribute('href').split('#');
+      try { id = id && decodeURIComponent(id); } catch { /* метка как есть */ }
+      if (/^[a-z][a-z0-9+.-]*:/i.test(to)) continue;
+      const page = to ? pages.get(resolvePath(dir, to)) : { body, n };
+      if (page) a.setAttribute('href', '#' + (id ? `bk${page.n}-${id}` : page.body.firstElementChild?.getAttribute('id') || ''));
+    }
+    for (const el of body.getElementsByTagName('*')) {
+      const type = el.getAttribute('epub:type') || '', role = el.getAttribute('role') || '';
+      if (/noteref/.test(type + role)) el.setAttribute('class', 'noteref');
+      else if (/\b(foot|end|rear)note\b/.test(type + ' ' + role)) el.setAttribute('class', 'footnote');
+    }
     for (const img of [...body.getElementsByTagName('img')]) {
       const s = img.getAttribute('src');
       if (s && !s.startsWith('data:')) {
@@ -2551,6 +3861,7 @@ function fb2ToHtml(text) {
     bin[b.getAttribute('id')] = `data:${b.getAttribute('content-type') || 'image/jpeg'};base64,${b.textContent.replace(/\s+/g, '')}`;
   }
   const hrefOf = (el) => { for (const a of el.attributes) if (a.localName === 'href') return a.value.replace(/^#/, ''); return ''; };
+  const ids = new Set([...doc.getElementsByTagNameNS('*', 'section')].map((s) => s.getAttribute('id')).filter(Boolean));
   const imgTag = (el) => (bin[hrefOf(el)] ? `<img src="${bin[hrefOf(el)]}">` : '');
 
   const inline = (node) => [...node.childNodes].map((n) => {
@@ -2565,7 +3876,10 @@ function fb2ToHtml(text) {
       case 'sub': return `<sub>${inner()}</sub>`;
       case 'code': return `<code>${inner()}</code>`;
       case 'image': return imgTag(n);
-      case 'a': { const href = safeHref(hrefOf(n)); return href ? `<a href="${escapeXml(href)}">${inner()}</a>` : inner(); }
+      case 'a': {
+        const to = hrefOf(n);
+        if (ids.has(to)) return n.getAttribute('type') === 'note' ? `<a class="noteref" href="#fb-${escapeXml(to)}"><sup>${inner().replace(/<\/?sup>/g, '')}</sup></a>` : `<a href="#fb-${escapeXml(to)}">${inner()}</a>`;
+        const href = safeHref(to); return href ? `<a href="${escapeXml(href)}">${inner()}</a>` : inner(); }
       default: return inner();
     }
   }).join('');
@@ -2573,10 +3887,14 @@ function fb2ToHtml(text) {
   const block = (node, depth) => [...node.children].map((n) => {
     const h = (lv, s) => `<h${Math.min(lv, 6)}>${s}</h${Math.min(lv, 6)}>`;
     switch (n.localName) {
-      case 'section': return block(n, depth + 1);
+      case 'section': {
+        const id = n.getAttribute('id'), titled = [...n.children].some((c) => c.localName === 'title');
+        return (id && !titled ? `<div id="fb-${escapeXml(id)}"></div>` : '') + block(n, depth + 1);
+      }
       case 'title': {
         const ps = [...n.children].filter((c) => c.localName === 'p').map(inline);
-        return h(depth + 1, ps.length ? ps.join(' ') : inline(n));
+        const id = node.localName === 'section' && node.getAttribute('id');
+        return h(depth + 1, ps.length ? ps.join(' ') : inline(n)).replace('>', id ? ` id="fb-${escapeXml(id)}">` : '>');
       }
       case 'subtitle': return h(depth + 2, inline(n));
       case 'p': return `<p>${inline(n)}</p>`;
@@ -2596,14 +3914,27 @@ function fb2ToHtml(text) {
     }
   }).join('\n');
 
+  /** Примечания: номер и текст одним абзацем, а не отдельной главой на каждое */
+  const notes = (node) => [...node.children].map((n) => {
+    if (n.localName !== 'section') return block({ children: [n] }, 0);
+    if ([...n.children].some((c) => c.localName === 'section')) return notes(n);
+    const [head, rest] = [true, false].map((want) => [...n.children].filter((c) => (c.localName === 'title') === want));
+    const num = escapeHtml(head.map((x) => x.textContent.trim()).join(' '));
+    const text = block({ children: rest }, 1), id = n.getAttribute('id');
+    return `<div class="footnote"${id ? ` id="fb-${escapeXml(id)}"` : ''}>${/^<p>/.test(text) ? text.replace('<p>', `<p>${num ? `<sup>${num}</sup> ` : ''}`) : `<p>${num}</p>${text}`}</div>`;
+  }).join('\n');
+
   const parts = [];
+  const cover = doc.getElementsByTagNameNS('*', 'coverpage')[0]?.getElementsByTagNameNS('*', 'image')[0];
+  if (cover && imgTag(cover)) parts.push(`<p>${imgTag(cover)}</p>`);
   const bookTitle = doc.getElementsByTagNameNS('*', 'book-title')[0];
   const bodies = [...doc.getElementsByTagNameNS('*', 'body')];
   if (!bodies.length) throw new Error('В FB2 нет текста книги.');
   bodies.forEach((b, i) => {
     const hasTitle = [...b.children].some((c) => c.localName === 'title');
     if (i === 0 && bookTitle && !hasTitle) parts.push(`<h1>${escapeHtml(bookTitle.textContent.trim())}</h1>`);
-    parts.push(block(b, 0));
+    const isNotes = i > 0 && /note|comment/i.test(b.getAttribute('name') || '');
+    parts.push(isNotes ? `${hasTitle ? '' : '<h1>Примечания</h1>'}${notes(b)}` : block(b, 0));
   });
   return parts.join('\n<hr>\n');
 }
@@ -2870,7 +4201,7 @@ async function rtfToHtml(rtf) {
     if (it.rows) it.rows.forEach((row) => row.cells.forEach((cell) => cell.forEach((p) => collect(p.runs))));
   }
   for (const r of allRuns) {
-    if (r.type === 'png' || r.type === 'jpeg') r.url = `data:image/${r.type};base64,${u8ToB64(r.data)}`;
+    if (r.type === 'png' || r.type === 'jpeg') r.url = `data:image/${r.type};base64,${bytesToBase64(r.data)}`;
     else if (typeof metafileToPng === 'function') {
       try { r.url = await metafileToPng(r.data.buffer.slice(r.data.byteOffset, r.data.byteOffset + r.data.byteLength), r.type); } catch { r.url = null; }
     }
@@ -2905,7 +4236,6 @@ async function rtfToHtml(rtf) {
   return html;
 }
 
-const u8ToB64 = (u8) => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); };
 
 /** ODT (LibreOffice/OpenOffice Writer): заголовки, абзацы, списки, таблицы, жирный/курсив, картинки */
 async function odtToHtml(file) {
@@ -3113,20 +4443,232 @@ ${body}
 `;
 }
 
+/**
+ * Распознанный текст → абзацы: строки абзаца склеиваются (в Word текст перетекает по ширине),
+ * перенос слова «автома-/тический» убирается; строка, кончившаяся заметно раньше остальных, — намеренный разрыв
+ */
+/**
+ * Выравнивание освещения (фото документа с тенью): яркость делится на «фон» — размытый максимум окрестности.
+ * Текст становится тёмным на ровном белом, распознаватель не путает тень с буквами. Меняет холст на месте (в серый).
+ */
+function evenLight(c) {
+  const w = c.width, h = c.height;
+  if (w < 64 || h < 64) return;
+  const s = 16, sw = Math.max(4, Math.ceil(w / s)), sh = Math.max(4, Math.ceil(h / s));
+  const sm = document.createElement('canvas'); sm.width = sw; sm.height = sh;
+  const sg = sm.getContext('2d'); sg.imageSmoothingQuality = 'high'; sg.drawImage(c, 0, 0, sw, sh);
+  const sd = sg.getImageData(0, 0, sw, sh).data; sm.width = sm.height = 0;
+  let bg = new Float32Array(sw * sh);
+  for (let i = 0; i < sw * sh; i++) bg[i] = (sd[i * 4] * 299 + sd[i * 4 + 1] * 587 + sd[i * 4 + 2] * 114) / 1000;
+  // максимум по окрестности (убирает буквы), затем сглаживание (ровный фон)
+  const pass = (src, r, op) => {
+    const out = new Float32Array(sw * sh);
+    for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) {
+      let a = op === 'max' ? 0 : 0, n = 0;
+      for (let dy = -r; dy <= r; dy++) { const yy = y + dy; if (yy < 0 || yy >= sh) continue; for (let dx = -r; dx <= r; dx++) { const xx = x + dx; if (xx < 0 || xx >= sw) continue; const v = src[yy * sw + xx]; if (op === 'max') { if (v > a) a = v; } else { a += v; n++; } } }
+      out[y * sw + x] = op === 'max' ? a : a / n;
+    }
+    return out;
+  };
+  bg = pass(pass(bg, 2, 'max'), 2, 'avg');
+  // ровно освещённый лист (фон везде почти одинаковый) — не трогаем
+  let lo = 255, hi = 0; for (const v of bg) { if (v < lo) lo = v; if (v > hi) hi = v; }
+  if (hi - lo < 25 || hi < 60) return;
+  const g = c.getContext('2d'), id = g.getImageData(0, 0, w, h), d = id.data;
+  for (let y = 0; y < h; y++) {
+    const fy = Math.min(sh - 1.001, Math.max(0, y / s - 0.5)), y0 = fy | 0, ty = fy - y0;
+    for (let x = 0; x < w; x++) {
+      const fx = Math.min(sw - 1.001, Math.max(0, x / s - 0.5)), x0 = fx | 0, tx = fx - x0;
+      const i0 = y0 * sw + x0;
+      const b = (bg[i0] * (1 - tx) + bg[i0 + 1] * tx) * (1 - ty) + (bg[i0 + sw] * (1 - tx) + bg[i0 + sw + 1] * tx) * ty;
+      const q = (y * w + x) * 4, v = (d[q] * 299 + d[q + 1] * 587 + d[q + 2] * 114) / 1000;
+      const o = Math.min(255, v * 255 / Math.max(30, b));
+      d[q] = d[q + 1] = d[q + 2] = o;
+    }
+  }
+  g.putImageData(id, 0, 0);
+}
+
+/** Холст для распознавания: не больше ~3500 точек по длинной стороне (≈300 dpi для A4) — быстрее, точность та же */
+function ocrSized(c) {
+  const k = 3500 / Math.max(c.width, c.height);
+  if (k >= 1) return c;
+  const o = document.createElement('canvas');
+  o.width = Math.round(c.width * k); o.height = Math.round(c.height * k);
+  const g = o.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(c, 0, 0, o.width, o.height);
+  return o;
+}
+
+/**
+ * Текст распознанной страницы. Распознаватель иногда принимает обычный пробел, повторённый в соседних строках
+ * («Строка 1: | текст»), за промежуток между колонками и рвёт строки пополам: сначала все левые половины, потом правые.
+ * Половины на одной высоте с зазором не шире пробела сшиваем обратно; настоящие колонки разделены шире.
+ */
+function ocrPageText(data) {
+  const got = ocrLines(data);
+  if (!got || !got.joined) return data.text;
+  let out = '', prev = null;
+  for (const l of got.lines) if (!l.gone) { out += (prev ? (prev === l.para ? '\n' : '\n\n') : '') + l.text; prev = l.para; }
+  return out;
+}
+
+/** Строки распознанной страницы с местами (точки холста); сшитые половины помечены gone. null — строк слишком много */
+function ocrLines(data) {
+  const lines = [];
+  (data.blocks || []).forEach((b, bi) => b.paragraphs.forEach((p, pi) => p.lines.forEach((l) => {
+    const text = l.text.trim();
+    // row — высота строки от верха заглавных до низа «р» по оценке распознавателя (есть и у строк без «р»)
+    if (text) lines.push({ text, block: bi, para: bi + ':' + pi, ...l.bbox, h: l.bbox.y1 - l.bbox.y0, row: (l.rowAttributes && l.rowAttributes.rowHeight) || 0 });
+  })));
+  if (lines.length > 3000) return null;
+  let joined = 0;
+  for (const a of lines) {
+    for (;;) {
+      if (a.gone) break;
+      const b = lines.find((q) => !q.gone && q.block !== a.block && q.x0 >= a.x1 && q.x0 - a.x1 < Math.max(a.h, q.h) * 0.7
+        && Math.min(a.y1, q.y1) - Math.max(a.y0, q.y0) > Math.min(a.h, q.h) * 0.6);
+      if (!b) break;
+      a.text += ' ' + b.text; a.x1 = b.x1; a.y0 = Math.min(a.y0, b.y0); a.y1 = Math.max(a.y1, b.y1); a.h = a.y1 - a.y0; a.row = Math.max(a.row, b.row);
+      b.gone = true; joined++;
+    }
+  }
+  return { lines, joined };
+}
+
+/**
+ * Распознанная страница → HTML для Word. Без размеров весь скан шёл мелким шрифтом по умолчанию, заголовки — как текст.
+ * Кегль — по высоте строки, крупные строки — заголовки, лист, поля и интервалы — по местам строк (метка data-bc-page,
+ * как у PDF с текстом). k — пунктов на точку холста распознавания, pageH — высота листа, пт.
+ */
+function ocrPageHtml(data, k, pageW, pageH, c = null) {
+  const got = ocrLines(data);
+  // номера страниц сверху и снизу листа в текст не берём (как в pdfPageToHtml): иначе не склеится перенос на стыке страниц
+  const lines = got ? got.lines.filter((l) => !l.gone && !(/^[-–—\s]*\d{1,4}[-–—\s]*$/.test(l.text) && (l.y0 * k > pageH * 0.9 || l.y1 * k < pageH * 0.08))) : [];
+  if (!lines.length) return ocrTextToHtml(data.text);
+  const median = (arr) => { const s = [...arr].sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
+  // от верха заглавных до низа «р» — около 0,95 кегля: scan3.pdf (Arial 16 и 28 пт) распознаётся как 16 и 28
+  for (const l of lines) l.size = Math.max(4, Math.round((l.row || l.h) * k / 0.95));
+  const paras = [];
+  for (const l of lines) { const p = paras[paras.length - 1]; if (p && p.para === l.para) p.lines.push(l); else paras.push({ para: l.para, lines: [l] }); }
+  const chars = {};
+  for (const l of lines) chars[l.size] = (chars[l.size] || 0) + l.text.length;
+  const body = +Object.entries(chars).sort((a, b) => b[1] - a[1])[0][0];
+  for (const l of lines) if (Math.abs(l.size - body) <= 1) l.size = body; // высота строк одного шрифта гуляет на точку-две
+  const left = Math.min(...lines.map((l) => l.x0)), right = Math.max(...lines.map((l) => l.x1));
+  const blocks = paras.map((p) => {
+    const size = median(p.lines.map((l) => l.size)), ratio = size / body, em = size / k;
+    const short = p.lines.length <= 3 && p.lines.reduce((n, l) => n + l.text.length, 0) < 150;
+    const tag = !short ? 'p' : ratio >= 1.7 ? 'h1' : ratio >= 1.35 ? 'h2' : 'p';
+    const a = Math.min(...p.lines.map((l) => l.x0)), b = Math.max(...p.lines.map((l) => l.x1));
+    const centered = a > left + em * 3 && Math.abs((a + b) / 2 - (left + right) / 2) < em * 1.5;
+    const inner = ocrTextToHtml(p.lines.map((l) => l.text).join('\n'));
+    // отступ слева и красная строка — как у PDF с текстом (pdfPageToHtml): в пунктах, меньше 4 пт не считаем
+    const css = [];
+    if (centered) css.push('text-align:center');
+    else {
+      // строки абзаца, кроме первой, должны начинаться ровно: иначе распознаватель свёл в абзац подпись или ячейки таблицы;
+      // одна строка — только красная строка (до 3 кеглей), а не строка из середины таблицы
+      const pt = (x) => Math.round((x - left) * k * 10) / 10;
+      const rest = p.lines.slice(1).map((l) => pt(l.x0)), even = rest.length && Math.max(...rest) - Math.min(...rest) < 4;
+      const ml = even ? median(rest) : 0, ti = Math.round((pt(p.lines[0].x0) - ml) * 10) / 10;
+      const okFirst = rest.length ? even : ti <= size * 3;
+      if (ml >= 4) css.push(`margin-left:${ml}pt`);
+      if (okFirst && Math.abs(ti) >= 4 && (inner.match(/<p>/g) || []).length === 1) css.push(`text-indent:${ti}pt`); // строки по отдельности — без красной строки
+    }
+    const style = css.length ? ` style="${css.join(';')}"` : '';
+    return { y: p.lines[0].y0 * k, html: inner.replace(/<p>/g, `<${tag}${style}><span style="font-size:${size}pt">`).replace(/<\/p>/g, `</span></${tag}>`) };
+  });
+  const figs = c ? ocrFigures(c, pageW, pageH, lines.map((l) => [l.x0 * k, l.y0 * k, l.x1 * k, l.y1 * k])) : [];
+  const html = [...blocks, ...figs].sort((a, b) => a.y - b.y).map((b) => b.html).join('\n');
+  if (lines.length < 3) return html;
+  // интервалы: между строками абзаца и добавка между абзацами (основной кегль), как в разборе PDF с текстом
+  const inGaps = [], paraGaps = [];
+  for (const p of paras) for (let i = 1; i < p.lines.length; i++) { const g = (p.lines[i].y0 - p.lines[i - 1].y0) * k; if (g > 0 && p.lines[i].size === body) inGaps.push(g); }
+  const lineIn = inGaps.length >= 2 ? median(inGaps) : body * 1.15;
+  for (let i = 1; i < paras.length; i++) {
+    const a = paras[i - 1].lines[paras[i - 1].lines.length - 1], b = paras[i].lines[0], g = (b.y0 - a.y0) * k - lineIn;
+    if (g > 0 && g < lineIn * 3 && a.size === body && b.size === body) paraGaps.push(g);
+  }
+  const top = lines.reduce((a, l) => (l.y0 < a.y0 ? l : a)), yTop = top.y0 * k - top.size * 0.25, yBot = Math.max(...lines.map((l) => l.y1 * k), ...figs.map((f) => f.y1));
+  const meta = [pageW, pageH, Math.max(18, left * k), Math.max(18, pageW - right * k - (right - left) * k * 0.02), Math.max(18, yTop),
+    Math.min(Math.max(18, pageH - yBot), 57), paraGaps.length ? median(paraGaps) : 0, lineIn / body, yBot / pageH].map((v) => Math.round(v * 100) / 100);
+  return `<meta data-bc-page="${meta.join(',')}">\n${html}`;
+}
+
+/**
+ * Рисунки распознанной страницы: всё нарисованное вне строк текста (фото, схемы, печати), пт. Куски со строками
+ * внутри (таблица — её текст уже в документе), мелкие точки и полосы у края листа (тень сканера) не берём.
+ */
+function ocrFigures(c, pageW, pageH, rects) {
+  return inkOutside(c, pageW, rects).filter(([x0, y0, x1, y1]) => x1 - x0 >= 12 && y1 - y0 >= 12 && x0 > 3 && y0 > 3 && x1 < pageW - 3 && y1 < pageH - 3
+    && !rects.some(([a, b, r, d]) => a < x1 && r > x0 && b < y1 && d > y0))
+    .map((r) => ({ y: r[1], y1: r[3], html: cutFigureHtml(c, pageW, r) }));
+}
+
+/** Строки, каждая из которых начинается с большой буквы или цифры, — отдельные (перечень, стихи, адреса), а не один абзац */
+function ownLines(lines) {
+  if (lines.length < 4) return false;
+  const all = lines.join('');
+  if ((all.match(/[A-ZА-ЯЁ]/g) || []).length > (all.match(/[a-zа-яё]/g) || []).length) return false; // абзац заглавными буквами
+  return lines.slice(1).filter((t) => /^[«"“(\[]?[A-ZА-ЯЁ\d]/.test(t)).length >= (lines.length - 1) * 0.8;
+}
+
+function ocrTextToHtml(text) {
+  return text.replace(/\r\n?/g, '\n').split(/\n\s*\n/).filter((p) => p.trim()).map((p) => {
+    const lines = p.split('\n').map((l) => l.trim()).filter(Boolean);
+    if (ownLines(lines)) return lines.map((l) => `<p>${escapeHtml(l)}</p>`).join('\n');
+    const max = Math.max(...lines.map((l) => l.length));
+    let out = '';
+    lines.forEach((l, i) => {
+      const prev = lines[i - 1];
+      if (!i) out = escapeHtml(l);
+      else if (/[A-Za-zА-Яа-яЁё]-$/.test(prev) && /^[a-zа-яё]/.test(l)) out = out.slice(0, -1) + escapeHtml(l);
+      else if (prev.length < max * 0.7) out += '<br>' + escapeHtml(l);
+      else out += ' ' + escapeHtml(l);
+    });
+    return `<p>${out}</p>`;
+  }).join('\n');
+}
+
 function textToHtml(text) {
   return text.replace(/\r\n?/g, '\n').split(/\n\s*\n/).filter((p) => p.trim())
     .map((p) => `<p>${escapeHtml(p.trim()).replace(/\n/g, '<br>')}</p>`).join('\n');
 }
 
 /** Документ → HTML. Содержимое чужое, поэтому наружу выходит только очищенным (clean.js) */
-async function docToHtml(file, ext, onProgress, onStatus) {
+async function docToHtml(file, ext, onProgress, onStatus, images = null) {
   await guardZipFile(file);
-  return cleanHtml(await docToRawHtml(file, ext, onProgress, onStatus));
+  return cleanHtml(await docToRawHtml(file, ext, onProgress, onStatus, images));
 }
 
-async function docToRawHtml(file, ext, onProgress, onStatus) {
+/** Выравнивание стилей DOCX: код стиля → jc с учётом родителей (mammoth видит только заданное в самом абзаце) */
+async function docxStyleAlign(buffer) {
+  await loadLib('jszip');
+  const f = (await JSZip.loadAsync(buffer)).file('word/styles.xml'), out = {};
+  if (!f) return out;
+  const doc = new DOMParser().parseFromString(await f.async('string'), 'application/xml');
+  const val = (el, name) => { const x = el && el.getElementsByTagNameNS('*', name)[0]; return x ? [...x.attributes].find((a) => a.localName === 'val')?.value : null; };
+  const own = {};
+  for (const s of doc.getElementsByTagNameNS('*', 'style')) {
+    const id = [...s.attributes].find((a) => a.localName === 'styleId')?.value;
+    if (id) own[id] = { jc: val(s.getElementsByTagNameNS('*', 'pPr')[0], 'jc'), up: val(s, 'basedOn') };
+  }
+  for (const id in own) for (let s = id, k = 0; own[s] && k < 20; s = own[s].up, k++) if (own[s].jc) { out[id] = own[s].jc; break; }
+  return out;
+}
+/** mammoth теряет выравнивание и подчёркивание: абзацу даём служебный стиль, а его класс потом меняем на text-align */
+const DOCX_ALIGN = { center: 'center', right: 'right', end: 'right', both: 'justify', distribute: 'justify' };
+const DOCX_STYLE_MAP = ['u => u', ...['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'].flatMap((t) => ['center', 'right', 'justify'].map((a) => `p[style-name='bc-${t}-${a}'] => ${t}.bc-${a}:fresh`))];
+const docxAlignStyles = (byStyle) => mammoth.transforms.paragraph((p) => {
+  const align = DOCX_ALIGN[p.alignment || byStyle[p.styleId]];
+  if (!align || p.numbering) return p;
+  const head = /^heading\s?([1-6])$/i.exec(p.styleName || '') || /^Heading([1-6])$/.exec(p.styleId || '');
+  return { ...p, styleId: null, styleName: `bc-${head ? 'h' + head[1] : 'p'}-${align}` };
+});
+
+async function docToRawHtml(file, ext, onProgress, onStatus, images) {
   switch (canon(ext)) {
-    case 'txt': return textToHtml(await readText(file));
+    case 'txt': return CODE_TEXT.includes(ext) ? `<pre>${escapeHtml((await readText(file)).replace(/\t/g, '    '))}</pre>` : textToHtml(await readText(file)); // код: отступы и моноширинный шрифт
     case 'md':
       await loadLib('marked');
       return marked.parse(await readText(file));
@@ -3140,6 +4682,8 @@ async function docToRawHtml(file, ext, onProgress, onStatus) {
       // формулы mammoth выбрасывает — заменяем их метками и возвращаем как MathML
       const prep = typeof docxMathPrepare === 'function' ? await docxMathPrepare(await file.arrayBuffer()) : { buffer: await file.arrayBuffer(), formulas: [] };
       const html = (await mammoth.convertToHtml({ arrayBuffer: prep.buffer }, {
+        styleMap: DOCX_STYLE_MAP,
+        transformDocument: docxAlignStyles(await docxStyleAlign(prep.buffer)),
         // рисунки WMF/EMF (схемы, старые формулы) браузер не показывает — рисуем их сами
         convertImage: mammoth.images.imgElement(async (image) => {
           const type = image.contentType || '';
@@ -3149,10 +4693,10 @@ async function docToRawHtml(file, ext, onProgress, onStatus) {
           }
           return { src: `data:${type};base64,${await image.read('base64')}` };
         }),
-      })).value;
+      })).value.replace(/ class="bc-(center|right|justify)"/g, ' style="text-align:$1"');
       return docxMathRestore(html, prep.formulas);
     }
-    case 'pdf': case 'djvu': return pagesToHtml(file, canon(ext), onProgress, onStatus);
+    case 'pdf': case 'djvu': return pagesToHtml(file, canon(ext), onProgress, onStatus, images);
     case 'epub': return epubToHtml(file);
     case 'fb2': return fb2ToHtml(await readText(file));
     case 'mobi': return mobiToHtml(file);
@@ -3167,10 +4711,19 @@ async function docToRawHtml(file, ext, onProgress, onStatus) {
   throw new Error('Неизвестный формат документа.');
 }
 
+/** Текст ячейки одной строкой: абзацы, переносы и вложенные таблицы разделяются пробелом */
+function cellText(cell) {
+  const c = cell.cloneNode(true);
+  c.querySelectorAll('br, p, div, li, td, th').forEach((n) => n.after(' '));
+  return c.textContent.replace(/\s+/g, ' ').trim();
+}
+
 function htmlToText(html) {
   const el = document.createElement('div');
   el.style.cssText = 'position:fixed;left:-99999px;top:0;width:800px;white-space:normal';
   el.innerHTML = html.replace(/<img\b[^>]*>/gi, '');
+  // строка таблицы — строка текста: абзацы внутри ячеек разбивали её на части
+  el.querySelectorAll('td, th').forEach((c) => { if (el.contains(c) && c.querySelector('p, div, br, li, table')) c.textContent = cellText(c); });
   document.body.appendChild(el);
   const text = el.innerText;
   el.remove();
@@ -3216,6 +4769,7 @@ async function htmlToPdfText(html, title, opt = {}) {
   }
   // оформление: иерархия заголовков, шапка таблиц, ссылки
   // ссылки на скрипты в документ не переносим
+  root.querySelectorAll('a[href^="#"]').forEach((el) => { if (/^[↑↩]\ufe0e?$/.test(el.textContent.trim())) el.remove(); }); // «вернуться к тексту»: знака нет в шрифте
   root.querySelectorAll('a[href]').forEach((el) => { if (!el.getAttribute('href').startsWith('#') && !safeHref(el.getAttribute('href'))) el.removeAttribute('href'); });
   const content = htmlToPdfmake(root.innerHTML, { window, defaultStyles: {
     h1: { fontSize: 20, bold: true, color: '#1f2a44', marginBottom: 8, marginTop: 4 },
@@ -3243,7 +4797,11 @@ async function htmlToPdfText(html, title, opt = {}) {
       n.fit = w > 0 && h > 0 ? [Math.min(box[0], w), Math.min(box[1], h)] : box;
     }
     if (n.table) {
-      n.table.headerRows = n.table.body && n.table.body.length > 1 ? 1 : 0; // шапка таблицы на каждой странице
+      // шапка таблицы на каждой странице; если её ячейка объединена со строкой ниже, повтор сдвигает столбцы
+      n.table.headerRows = n.table.body && n.table.body.length > 1 && !n.table.body[0].some((c) => c && c.rowSpan > 1) ? 1 : 0;
+      // строки разной длины останавливали вёрстку навсегда — дополняем пустыми ячейками
+      const cols = Math.max(1, ...(n.table.body || []).map((row) => row.length));
+      for (const row of n.table.body || []) while (row.length < cols) row.push({ text: '' });
       if (!n.layout) n.layout = 'bcLight'; // светлая аккуратная сетка
     }
     for (const v of Object.values(n)) if (v && typeof v === 'object') fit(v);
@@ -3328,6 +4886,7 @@ function runsOf(node, fmt = { b: false, i: false, u: false }) {
       if (tag === 'i' || tag === 'em') f.i = true;
       if (tag === 'u') f.u = true;
       if (tag === 'a') { const href = safeHref(n.getAttribute('href')); if (href) { f.href = href; f.u = true; f.col = '0563C1'; } }
+      if (tag === 'a' && n.dataset.note) f.note = n.dataset.note;
       if (tag === 's' || tag === 'del' || tag === 'strike') f.s = true;
       if (tag === 'sup') f.va = 'superscript';
       if (tag === 'sub') f.va = 'subscript';
@@ -3363,7 +4922,14 @@ function cssHex(c) {
   return [m[1], m[2], m[3]].map((x) => (+x).toString(16).padStart(2, '0')).join('').toUpperCase();
 }
 
-function collectBlocks(root) {
+/** Отступ слева и красная строка абзаца, если они заданы в пунктах (так пишет разбор PDF) */
+function ptIndent(n) {
+  const pt = (v) => (/^-?[\d.]+pt$/.test(v || '') ? parseFloat(v) : 0);
+  const left = Math.max(0, pt(n.style && n.style.marginLeft)), first = pt(n.style && n.style.textIndent);
+  return left || first ? { ind: [left, first] } : {};
+}
+
+function collectBlocks(root, sections = false) {
   const blocks = [];
   const walk = (node, listDepth) => {
     for (const n of node.childNodes) {
@@ -3374,7 +4940,8 @@ function collectBlocks(root) {
       if (n.nodeType !== 1) continue;
       const tag = n.tagName.toLowerCase();
       const align = (n.style && n.style.textAlign) || n.getAttribute('align') || '';
-      if (/^h[1-6]$/.test(tag)) blocks.push({ style: 'Heading' + Math.min(+tag[1], 3), runs: runsOf(n), align });
+      if (tag === 'meta' && sections && n.dataset.bcPage) blocks.push({ section: n.dataset.bcPage.split(',').map(Number) });
+      else if (/^h[1-6]$/.test(tag)) blocks.push({ style: 'Heading' + Math.min(+tag[1], 3), runs: runsOf(n), align, ...ptIndent(n) });
       else if (tag === 'li') {
         const inline = document.createElement('div');
         for (const c of n.childNodes) if (!(c.nodeType === 1 && ['ul', 'ol'].includes(c.tagName.toLowerCase()))) inline.appendChild(c.cloneNode(true));
@@ -3394,7 +4961,7 @@ function collectBlocks(root) {
       } else if (tag === 'hr') blocks.push({ pageBreak: true });
       else if (tag === 'ul' || tag === 'ol') walk(n, listDepth + 1);
       else if (BLOCK_CONTAINERS.has(tag) && [...n.children].some((c) => BLOCK_TAGS.has(c.tagName.toLowerCase()))) walk(n, listDepth);
-      else if (n.textContent.trim() || n.querySelector('img')) blocks.push({ runs: runsOf(n), align });
+      else if (n.textContent.trim() || n.querySelector('img')) blocks.push({ runs: runsOf(n), align, ...ptIndent(n) });
     }
   };
   walk(root, -1);
@@ -3407,11 +4974,18 @@ function collectBlocks(root) {
  * Картинки в HTML → список для вложения в DOCX/FB2. Каждой <img> ставится data-bc=id.
  * Только PNG/JPEG (остальное перекодируется в PNG), с размерами в пикселях.
  */
-async function prepareImages(root) {
+async function prepareImages(root, stash = null) {
   const images = {};
   let n = 0;
   for (const img of [...root.querySelectorAll('img')]) {
     let src = img.getAttribute('src') || '';
+    const blob = stash && stash.get(img.dataset.bcimg);
+    if (blob) {
+      const id = 'img' + (++n);
+      images[id] = { id, ext: blob.type === 'image/png' ? 'png' : 'jpeg', blob, w: +img.getAttribute('width') || 300, h: +img.getAttribute('height') || 200 };
+      img.dataset.bc = id;
+      continue;
+    }
     try {
       if (!/^data:image\//i.test(src)) { img.remove(); continue; }
       if (!/^data:image\/(png|jpe?g);base64,/i.test(src)) src = await toPngDataUrl(src);
@@ -3440,7 +5014,9 @@ function docxRun(r, b, ctx) {
     return `<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="${n}" name="Рисунок ${n}"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="${n}" name="${im.id}.${im.ext}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rId_${im.id}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;
   }
   const def = ctx.def || {};
-  const ff = b.mono || r.mono ? 'Consolas' : r.ff && r.ff !== def.ff ? r.ff : '';
+  // смайликам нужен шрифт, в котором они есть: иначе Word показывает пустые квадраты
+  const emoji = /\p{Emoji_Presentation}/u.test(r.text) && !/[\p{L}\p{N}]/u.test(r.text);
+  const ff = emoji ? 'Segoe UI Emoji' : b.mono || r.mono ? 'Consolas' : r.ff && r.ff !== def.ff ? r.ff : '';
   const sz = r.sz && r.sz !== def.sz && !r.va ? Math.round(r.sz * 2) : 0;
   // порядок свойств в Word строгий
   const rpr = (ff ? `<w:rFonts w:ascii="${escapeXml(ff)}" w:hAnsi="${escapeXml(ff)}" w:cs="${escapeXml(ff)}" w:eastAsia="${escapeXml(ff)}"/>` : '') +
@@ -3505,7 +5081,7 @@ function docxTable(rows, ctx) {
     }
     return out;
   };
-  return `<w:tbl><w:tblPr>${known ? `<w:tblW w:w="${tw(colW.reduce((a, b) => a + b, 0))}" w:type="dxa"/>` : '<w:tblW w:w="5000" w:type="pct"/>'}<w:tblBorders>${['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map(border).join('')}</w:tblBorders>${known ? '<w:tblLayout w:type="fixed"/>' : ''}<w:tblCellMar><w:left w:w="80" w:type="dxa"/><w:right w:w="80" w:type="dxa"/></w:tblCellMar></w:tblPr>` +
+  return `<w:tbl><w:tblPr>${known ? `<w:tblW w:w="${tw(colW.reduce((a, b) => a + b, 0))}" w:type="dxa"/>` : '<w:tblW w:w="5000" w:type="pct"/>'}<w:tblBorders>${['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map(border).join('')}</w:tblBorders>${known ? '<w:tblLayout w:type="fixed"/>' : ''}<w:tblCellMar><w:left w:w="40" w:type="dxa"/><w:right w:w="40" w:type="dxa"/></w:tblCellMar></w:tblPr>` +
     `<w:tblGrid>${known ? colW.map((w) => `<w:gridCol w:w="${tw(w)}"/>`).join('') : '<w:gridCol/>'.repeat(cols)}</w:tblGrid>` +
     grid.map((r, i) => `<w:tr>${i === 0 && rows[0] && rows[0].every((c) => c.th) ? '<w:trPr><w:tblHeader/></w:trPr>' : ''}${rowXml(r)}</w:tr>`).join('') +
     '</w:tbl><w:p/>';
@@ -3518,18 +5094,74 @@ function blockToXml(b, ctx) {
   while (runs.length && runs[runs.length - 1].br) runs.pop();
   const ppr = [];
   if (b.style) ppr.push(`<w:pStyle w:val="${b.style}"/>`);
+  if (b.newPage) ppr.push('<w:pageBreakBefore/>');
+  if (b.tight) ppr.push('<w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/>');
+  else if (b.before) ppr.push(`<w:spacing w:before="${b.before}"/>`);
   if (b.indent >= 0) ppr.push(`<w:ind w:left="${360 * (b.indent + 1)}"/>`);
+  else if (b.ind) {
+    const [left, first] = b.ind.map((v) => Math.round(Math.min(400, Math.max(-400, v)) * 20));
+    ppr.push(`<w:ind w:left="${left}"${first > 0 ? ` w:firstLine="${first}"` : first < 0 ? ` w:hanging="${-first}"` : ''}/>`);
+  }
   const jc = { center: 'center', right: 'right', justify: 'both' }[b.align];
   if (jc) ppr.push(`<w:jc w:val="${jc}"/>`);
   return `<w:p>${ppr.length ? `<w:pPr>${ppr.join('')}</w:pPr>` : ''}${docxRuns(runs, b, ctx)}</w:p>`;
 }
 
-async function htmlToDocx(html) {
+const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xEDB88320 ^ (n >>> 1) : n >>> 1; return n; });
+/** Дописать в готовый ZIP файлы без сжатия (фото уже сжаты). Файлы остаются Blob: гигабайт картинок не собирается в памяти целиком */
+async function zipAppend(zipBlob, files) {
+  const u = new Uint8Array(await zipBlob.arrayBuffer()), v = new DataView(u.buffer);
+  const end = u.length - 22; // JSZip пишет архив без комментария: последние 22 байта — оглавление
+  if (v.getUint32(end, true) !== 0x06054B50) throw new Error('Не удалось собрать DOCX.');
+  const count = v.getUint16(end + 10, true), dirSize = v.getUint32(end + 12, true), dirAt = v.getUint32(end + 16, true);
+  const parts = [u.subarray(0, dirAt)], dir = [u.subarray(dirAt, dirAt + dirSize)];
+  let at = dirAt, dirLen = dirSize;
+  for (const { path, blob } of files) {
+    const bytes = new Uint8Array(await blob.arrayBuffer()), name = new TextEncoder().encode(path);
+    let crc = -1;
+    for (let i = 0; i < bytes.length; i++) crc = CRC_TABLE[(crc ^ bytes[i]) & 255] ^ (crc >>> 8);
+    // общие поля: версия 2.0, без сжатия, 01.01.1980, CRC, размеры, длина имени
+    const h = new DataView(new ArrayBuffer(26));
+    h.setUint16(0, 20, true); h.setUint16(8, 0x21, true); h.setUint32(10, crc ^ -1, true);
+    h.setUint32(14, bytes.length, true); h.setUint32(18, bytes.length, true); h.setUint16(22, name.length, true);
+    const tail = new DataView(new ArrayBuffer(14)); // комментарий, диск, атрибуты — нули; в конце — место файла
+    tail.setUint32(10, at, true);
+    parts.push(new Uint8Array([0x50, 0x4B, 3, 4]), h.buffer, name, blob);
+    dir.push(new Uint8Array([0x50, 0x4B, 1, 2, 20, 0]), h.buffer, tail.buffer, name);
+    at += 30 + name.length + bytes.length; dirLen += 46 + name.length;
+    if (at + dirLen > 0xFFFFFFFF) throw new Error('DOCX получится больше 4 ГБ. Разделите PDF на части.');
+  }
+  const eocd = u.slice(end), e = new DataView(eocd.buffer), total = count + files.length;
+  if (total > 0xFFFE) throw new Error('В документе слишком много картинок. Разделите PDF на части.');
+  e.setUint16(8, total, true); e.setUint16(10, total, true); e.setUint32(12, dirLen, true); e.setUint32(16, at, true);
+  return new Blob([...parts, ...dir, eocd], { type: zipBlob.type });
+}
+
+/** Колонтитулы, найденные в PDF (метки -3, -4 … -5), вынимаются из списка блоков; .from — номер первой страницы */
+function takeTitles(blocks) {
+  const at = blocks.findIndex((b) => b.section && (b.section[0] === -3 || b.section[0] === -4)), out = [];
+  const end = blocks.findIndex((b) => b.section && b.section[0] === -5);
+  if (at < 0 || end < at) return out;
+  out.from = Math.round(blocks[end].section[1]);
+  for (const b of blocks.splice(at, end - at + 1)) {
+    if (b.section) { if (b.section[0] !== -5) out.push({ kind: b.section[0] === -3 ? 'header' : 'footer', gap: b.section[1] || 0, first: !!b.section[2], blocks: [] }); }
+    else if (b.runs && out.length) out.at(-1).blocks.push({ ...b, style: '', runs: b.runs.filter((r) => r.text).map((r) => ({ ...r, href: undefined })) });
+  }
+  return out;
+}
+
+/** Номер страницы и число страниц в колонтитуле — поля Word */
+const titleFields = (xml) => xml.replace(/<w:r>((?:<w:rPr>(?:(?!<\/w:rPr>).)*<\/w:rPr>)?)<w:t[^>]*>([^<]*[\uE001\uE002][^<]*)<\/w:t><\/w:r>/g, (m, pr, s) => s.split(/([\uE001\uE002])/).filter(Boolean).map((x) => {
+  const run = (v) => `<w:r>${pr}<w:t xml:space="preserve">${v}</w:t></w:r>`;
+  return x === HF_PAGE ? `<w:fldSimple w:instr=" PAGE ">${run('1')}</w:fldSimple>` : x === HF_TOTAL ? `<w:fldSimple w:instr=" NUMPAGES ">${run('1')}</w:fldSimple>` : run(x);
+}).join(''));
+
+async function htmlToDocx(html, stash = null) {
   await loadLib('jszip');
   const root = document.createElement('div');
   root.innerHTML = html;
-  const images = await prepareImages(root);
-  const blocks = collectBlocks(root);
+  const images = await prepareImages(root, stash);
+  const blocks = collectBlocks(root, true), titles = takeTitles(blocks);
   // основная гарнитура и размер — самые частые в тексте (из PDF и веб-страниц), остальное — у отдельных кусков
   const cnt = {};
   const count = (runs) => { for (const r of runs || []) if (r.text && (r.ff || r.sz)) { const k = (r.ff || '') + '|' + (r.sz || ''); cnt[k] = (cnt[k] || 0) + r.text.length; } };
@@ -3540,24 +5172,101 @@ async function htmlToDocx(html) {
   // лист и поля как в PDF; интервалы между абзацами и строками — тоже
   const pm = root.querySelector('meta[data-bc-page]');
   const pg = pm ? pm.dataset.bcPage.split(',').map(Number) : null;
-  const ok = pg && pg[0] > 200 && pg[1] > 200 && pg[0] < 2000 && pg[1] < 2000;
+  const fits = (p) => !!p && p.length >= 9 && p.every(Number.isFinite) && p[0] > 200 && p[1] > 200 && p[0] < 2000 && p[1] < 2000;
+  const ok = fits(pg);
   const t = (v, lo, hi) => Math.round(Math.min(hi, Math.max(lo, v * 20)));
-  const sect = ok ? `<w:pgSz w:w="${t(pg[0], 4000, 40000)}" w:h="${t(pg[1], 4000, 40000)}"${pg[0] > pg[1] ? ' w:orient="landscape"' : ''}/><w:pgMar w:top="${t(pg[4], 360, 2880)}" w:right="${t(pg[3], 360, 2880)}" w:bottom="${t(pg[5], 360, 2880)}" w:left="${t(pg[2], 360, 2880)}" w:header="708" w:footer="708" w:gutter="0"/>`
-    : '<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="850" w:bottom="1134" w:left="1701" w:header="708" w:footer="708" w:gutter="0"/>';
+  const titleGap = (kind) => { const q = titles.find((x) => x.kind === kind); return q ? t(q.gap, 200, 2000) : 708; };
+  const sheetXml = (p) => (fits(p) ? `<w:pgSz w:w="${t(p[0], 4000, 40000)}" w:h="${t(p[1], 4000, 40000)}"${p[0] > p[1] ? ' w:orient="landscape"' : ''}/><w:pgMar w:top="${t(p[4], 360, 2880)}" w:right="${t(p[3], 360, 2880)}" w:bottom="${t(p[5], 360, 2880)}" w:left="${t(p[2], 360, 2880)}" w:header="${titleGap('header')}" w:footer="${titleGap('footer')}" w:gutter="0"/>`
+    : '<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="850" w:bottom="1134" w:left="1701" w:header="708" w:footer="708" w:gutter="0"/>');
   // место для текста на листе, pt
-  ctx.maxW = ok ? pg[0] - Math.max(18, pg[2]) - Math.max(18, pg[3]) : 467;
-  ctx.maxH = ok ? Math.max(150, pg[1] - Math.max(18, pg[4]) - Math.max(18, pg[5]) - 10) : 720;
-  const body = blocks.map((b) => blockToXml(b, ctx)).join('\n');
+  const roomFor = (p) => {
+    ctx.maxW = fits(p) ? p[0] - Math.max(18, p[2]) - Math.max(18, p[3]) : 467;
+    ctx.maxH = fits(p) ? Math.max(150, p[1] - Math.max(18, p[4]) - Math.max(18, p[5]) - 10) : 720;
+  };
+  roomFor(pg);
+  // разделы: лист (размер, поля) и число колонок; новый лист — с новой страницы, колонки — на той же
+  let sheet = pg, cols = null, type = '', openCols = false, lead = 0;
+  const colsXml = (c) => {
+    if (!c) return '';
+    const [gap, a, b] = c, W2 = ctx.maxW - gap;
+    if (!(gap > 0 && a > 0 && b > 0 && W2 > 60)) return '<w:cols w:num="2" w:space="425"/>';
+    if (Math.abs(a - b) < Math.max(a, b) * 0.06) return `<w:cols w:num="2" w:space="${t(gap, 100, 4000)}"/>`;
+    const w1 = Math.round(W2 * a / (a + b) * 20);
+    return `<w:cols w:num="2" w:space="${t(gap, 100, 4000)}" w:equalWidth="0"><w:col w:w="${w1}" w:space="${t(gap, 100, 4000)}"/><w:col w:w="${Math.round(W2 * 20) - w1}"/></w:cols>`;
+  };
+  // колонтитулы — у первого раздела, остальные берут их у него; на титуле без колонтитула — пустой
+  let firstSect = true;
+  const refs = () => {
+    if (!firstSect || !titles.length) return '';
+    firstSect = false;
+    return titles.map((q) => `<w:${q.kind}Reference w:type="default" r:id="rId_${q.kind}"/>${titles.some((x) => x.first) ? `<w:${q.kind}Reference w:type="first" r:id="rId_${q.kind}${q.first ? 'First' : ''}"/>` : ''}`).join('');
+  };
+  const numXml = (head) => (head ? `${titles.from >= 0 && titles.from !== 1 ? `<w:pgNumType w:start="${titles.from}"/>` : ''}` : '');
+  const sectXml = () => {
+    const head = refs();
+    return `<w:sectPr>${head}${type ? `<w:type w:val="${type}"/>` : ''}${sheetXml(sheet)}${numXml(head)}${colsXml(cols)}${head && titles.some((q) => q.first) ? '<w:titlePg/>' : ''}</w:sectPr>`;
+  };
+  // разрыв страницы — свойство следующего абзаца: отдельная строка с разрывом не помещалась под рисунком во весь лист
+  // и давала пустую страницу. Перед таблицей свойства нет — там разрыв остаётся строкой
+  const onNext = (i) => blocks[i] && blocks[i].pageBreak && blocks[i + 1] && blocks[i + 1].runs;
+  const xml = [];
+  let since = 0; // сколько блоков в текущем разделе
+  // конец раздела записывается в свойствах его последнего абзаца
+  const THIN = '<w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/><w:rPr><w:sz w:val="2"/></w:rPr>';
+  const endSection = () => {
+    const s = sectXml(), last = xml[xml.length - 1] || '';
+    since = 0;
+    if (/<\/w:tbl><w:p\/>$/.test(last)) xml[xml.length - 1] = last.replace(/<w:p\/>$/, `<w:p><w:pPr>${s}</w:pPr></w:p>`);
+    // по ширине: последнюю строку перед концом раздела Word растянул бы — раздел закрывает отдельный абзац почти без высоты
+    else if (last.includes('<w:jc w:val="both"/>') && /^<w:p>/.test(last)) xml.push(`<w:p><w:pPr>${THIN}${s}</w:pPr></w:p>`);
+    else if (/^<w:p><w:pPr>/.test(last)) xml[xml.length - 1] = last.replace('</w:pPr>', s + '</w:pPr>');
+    else if (/^<w:p>/.test(last)) xml[xml.length - 1] = last.replace('<w:p>', `<w:p><w:pPr>${s}</w:pPr>`);
+    else xml.push(`<w:p><w:pPr>${s}</w:pPr></w:p>`);
+  };
+  blocks.forEach((b, i) => {
+    if (b.section) {
+      const q = b.section, more = blocks.slice(i + 1).some((x) => !x.section);
+      if (fits(q)) {
+        if (since) endSection();
+        if (xml.length) type = 'nextPage';
+        sheet = q; cols = null; roomFor(sheet); lead = q[9] > 2 ? t(q[9], 0, 4000) : 0;
+      } else if (q[0] === -2) {
+        if (since) { endSection(); type = 'continuous'; }
+        cols = q.slice(1, 4);
+      } else if (q[0] === -1 && cols) {
+        // последние колонки документа: Word ровняет их, только если дальше есть ещё раздел; левая была длиннее — ровнять не нужно
+        if (!more && q[1] === 1) return;
+        if (since) { endSection(); type = 'continuous'; }
+        cols = null; openCols = !more;
+      }
+      return;
+    }
+    if (onNext(i)) return;
+    xml.push(blockToXml({ ...b, newPage: onNext(i - 1), before: lead }, ctx));
+    lead = 0;
+    since++;
+  });
+  // после выровненных колонок в конце документа нужен абзац последнего раздела — почти без высоты
+  if (openCols) xml.push(`<w:p><w:pPr>${THIN}</w:pPr></w:p>`);
+  const body = xml.join('\n'), sect = sectXml();
   const spacing = ok && pg[7] > 0.9 && pg[7] < 3 ? `<w:spacing w:after="${t(pg[6], 0, 480)}" w:line="${Math.round(Math.min(480, Math.max(220, 240 * pg[7] / 1.15)))}" w:lineRule="auto"/>` : '<w:spacing w:after="160" w:line="276" w:lineRule="auto"/>';
   const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"';
   const zip = new JSZip();
-  for (const im of Object.values(images)) zip.file(`word/media/${im.id}.${im.ext}`, im.b64, { base64: true });
+  for (const im of Object.values(images)) if (!im.blob) zip.file(`word/media/${im.id}.${im.ext}`, im.b64, { base64: true });
+  const titleParts = titles.flatMap((q) => {
+    const tag = q.kind === 'header' ? 'hdr' : 'ftr';
+    const part = (inner) => `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:${tag} ${W}>${inner}</w:${tag}>`;
+    return [{ id: q.kind, kind: q.kind, xml: part(q.blocks.map((b) => titleFields(blockToXml({ ...b, tight: true }, ctx))).join('')) },
+      ...(q.first ? [{ id: `${q.kind}First`, kind: q.kind, xml: part('<w:p/>') }] : [])];
+  });
+  for (const q of titleParts) zip.file(`word/${q.id}.xml`, q.xml);
   zip.file('[Content_Types].xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
 <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
 <Default Extension="xml" ContentType="application/xml"/>
 <Default Extension="png" ContentType="image/png"/>
 <Default Extension="jpeg" ContentType="image/jpeg"/>
+${titleParts.map((q) => `<Override PartName="/word/${q.id}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${q.kind}+xml"/>`).join('\n')}
 <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
 <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
 </Types>`);
@@ -3568,6 +5277,7 @@ async function htmlToDocx(html) {
   zip.file('word/_rels/document.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
 <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+${titleParts.map((q) => `<Relationship Id="rId_${q.id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${q.kind}" Target="${q.id}.xml"/>`).join('\n')}
 ${Object.values(images).map((im) => `<Relationship Id="rId_${im.id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/${im.id}.${im.ext}"/>`).join('\n')}
 ${[...ctx.links].map(([href, id]) => `<Relationship Id="${id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="${escapeXml(href)}" TargetMode="External"/>`).join('\n')}
 </Relationships>`);
@@ -3582,18 +5292,61 @@ ${heading(1, 32)}${heading(2, 28)}${heading(3, 24)}
   zip.file('word/document.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document ${W}><w:body>
 ${body || '<w:p/>'}
-<w:sectPr>${sect}</w:sectPr>
+${sect}
 </w:body></w:document>`);
-  return zip.generateAsync({ type: 'blob', mimeType: MIME.docx });
+  const out = await zip.generateAsync({ type: 'blob', mimeType: MIME.docx, compression: 'DEFLATE', compressionOptions: { level: 6 } }); // без сжатия DOCX в разы больше
+  const media = Object.values(images).filter((im) => im.blob).map((im) => ({ path: `word/media/${im.id}.${im.ext}`, blob: im.blob }));
+  return media.length ? zipAppend(out, media) : out;
 }
 
 /* ---- HTML → EPUB ---- */
 
-async function htmlToEpub(html, title) {
+/** Название, автор и язык из самой книги (EPUB, FB2); из остального — пусто */
+async function bookMeta(file, c) {
+  const xml = (s) => new DOMParser().parseFromString(s, 'application/xml');
+  const get = (el, name) => (el && el.getElementsByTagNameNS('*', name)[0]?.textContent.trim()) || '';
+  try {
+    if (c === 'fb2') {
+      const info = xml(await readText(file)).getElementsByTagNameNS('*', 'title-info')[0];
+      const a = info && info.getElementsByTagNameNS('*', 'author')[0];
+      return { title: get(info, 'book-title'), author: ['first-name', 'middle-name', 'last-name'].map((n) => get(a, n)).filter(Boolean).join(' '), lang: get(info, 'lang') };
+    }
+    if (c === 'epub') {
+      await loadLib('jszip');
+      const zip = await JSZip.loadAsync(file);
+      const path = xml(await zip.file('META-INF/container.xml').async('string')).getElementsByTagNameNS('*', 'rootfile')[0].getAttribute('full-path');
+      const opf = xml(await zip.file(path).async('string'));
+      return { title: get(opf, 'title'), author: get(opf, 'creator'), lang: get(opf, 'language') };
+    }
+  } catch { /* без сведений о книге */ }
+  return {};
+}
+
+/** Сноски в тексте: ссылка-номер → абзац с этой меткой. Возвращает тексты сносок, на ссылках остаётся data-note */
+function markNotes(root) {
+  const notes = new Map(), byId = new Map([...root.querySelectorAll('[id]')].map((el) => [el.id, el]));
+  for (const a of root.querySelectorAll('a[href^="#"]')) {
+    let id = a.getAttribute('href').slice(1);
+    if (!byId.has(id)) try { id = decodeURIComponent(id); } catch { /* метка как есть */ }
+    const el = byId.get(id);
+    if (!el) { a.removeAttribute('href'); continue; }
+    a.setAttribute('href', '#' + id);
+    if (!(a.classList.contains('noteref') || a.closest('sup') || a.querySelector('sup'))) continue;
+    if (!/^(LI|P|DIV|ASIDE|DD)$/.test(el.tagName) || el.contains(a) || [...notes.values()].some((n) => n.contains(a))) continue;
+    notes.set(id, el);
+    a.dataset.note = id;
+  }
+  return notes;
+}
+
+async function htmlToEpub(html, title, meta = {}) {
   await loadLib('jszip');
   const root = document.createElement('div');
   root.innerHTML = html;
   root.querySelectorAll('script, style, link, meta, iframe, object').forEach((n) => n.remove());
+  title = meta.title || title;
+  for (const el of markNotes(root).values()) el.setAttribute('epub:type', 'footnote');
+  root.querySelectorAll('a[data-note]').forEach((a) => { a.setAttribute('epub:type', 'noteref'); a.removeAttribute('data-note'); });
 
   const images = [];
   for (const img of [...root.querySelectorAll('img')]) {
@@ -3602,7 +5355,7 @@ async function htmlToEpub(html, title) {
     const ext = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif', 'image/svg+xml': 'svg', 'image/webp': 'webp' }[m[1]] || 'img';
     const name = `images/img${images.length + 1}.${ext}`;
     images.push({ name, mime: m[1], data: m[2] });
-    for (const a of [...img.attributes]) img.removeAttribute(a.name);
+    for (const a of [...img.attributes]) if (a.name !== 'id') img.removeAttribute(a.name);
     img.setAttribute('src', '../' + name);
     img.setAttribute('alt', '');
   }
@@ -3623,6 +5376,11 @@ async function htmlToEpub(html, title) {
   }
   if (!chapters.length) start(title);
   chapters.forEach((c, i) => { c.title = c.title || (i === 0 ? title : `Часть ${i + 1}`); });
+
+  // ссылки внутри книги: метка могла оказаться в другой главе
+  const where = new Map();
+  chapters.forEach((c, i) => c.nodes.forEach((n) => { if (n.nodeType === 1) for (const el of [n, ...n.querySelectorAll('[id]')]) if (el.id) where.set(el.id, i + 1); }));
+  for (const a of root.querySelectorAll('a[href^="#"]')) { const id = a.getAttribute('href').slice(1); if (where.has(id)) a.setAttribute('href', `ch${where.get(id)}.xhtml#${id}`); else a.removeAttribute('href'); }
 
   const ser = new XMLSerializer();
   const xhtml = (t, body) => `<?xml version="1.0" encoding="utf-8"?>
@@ -3670,7 +5428,7 @@ ${chapters.map((c, i) => `<navPoint id="np${i + 1}" playOrder="${i + 1}"><navLab
 <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
 <dc:identifier id="uid">urn:uuid:${uid}</dc:identifier>
 <dc:title>${escapeXml(title)}</dc:title>
-<dc:language>ru</dc:language>
+${meta.author ? `<dc:creator>${escapeXml(meta.author)}</dc:creator>\n` : ''}<dc:language>${escapeXml(meta.lang || 'ru')}</dc:language>
 <meta property="dcterms:modified">${modified}</meta>
 </metadata>
 <manifest>
@@ -3684,16 +5442,36 @@ ${images.map((im, i) => `<item id="img${i + 1}" href="${im.name}" media-type="${
 ${chapters.map((c, i) => `<itemref idref="ch${i + 1}"/>`).join('\n')}
 </spine>
 </package>`);
-  return zip.generateAsync({ type: 'blob', mimeType: MIME.epub });
+  return zip.generateAsync({ type: 'blob', mimeType: MIME.epub, compression: 'DEFLATE', compressionOptions: { level: 6 } }); // mimetype остаётся STORE (задано у файла)
 }
 
 /* ---- HTML → FB2 ---- */
 
-async function htmlToFb2(html, title) {
+async function htmlToFb2(html, title, meta = {}) {
   const root = document.createElement('div');
   root.innerHTML = html;
+  title = meta.title || title;
+  // сноски — в отдельную часть книги, как принято в FB2
+  const notes = [...markNotes(root)].map(([id, el]) => {
+    const refs = [...root.querySelectorAll('a[data-note]')].filter((a) => a.dataset.note === id);
+    const num = refs[0].textContent.trim();
+    const holder = el.closest('ol, ul');
+    el.querySelectorAll('a[href^="#"]').forEach((a) => { if (/^[↑↩^]/.test(a.textContent.trim())) a.remove(); }); // «вернуться к тексту»
+    const head = el.querySelector('sup');
+    if (head && head.textContent.trim() === num) head.remove();
+    const box = document.createElement('div');
+    if (el.tagName === 'P') box.append(el.cloneNode(true)); else box.append(...el.childNodes);
+    el.remove();
+    if (holder && !holder.children.length) holder.remove();
+    return { id, num, box };
+  });
+  // заголовок «Примечания» без самих примечаний
+  if (notes.length) for (const h of root.querySelectorAll('h1, h2')) if (/^(примечания|сноски|notes)$/i.test(h.textContent.trim()) && (!h.nextElementSibling || /^(HR|H1|H2)$/.test(h.nextElementSibling.tagName))) h.remove();
+  notes.forEach((n) => root.append(n.box)); // чтобы картинки внутри сносок тоже попали в книгу
   const images = await prepareImages(root);
+  notes.forEach((n) => n.box.remove());
   const blocks = collectBlocks(root);
+  const noteId = new Map(notes.map((n, i) => [n.id, `n${i + 1}`]));
   // строки: '<p>…</p>' или '<image l:href="#id"/>' (картинка в FB2 — отдельный блок)
   const paras = (runs) => {
     const out = [];
@@ -3703,11 +5481,13 @@ async function htmlToFb2(html, title) {
       if (r.br) { flush(); continue; }
       if (r.img) { flush(); if (images[r.img]) out.push(`<image l:href="#${r.img}"/>`); continue; }
       let t = escapeXml(r.text);
+      if (noteId.has(r.note)) { cur += `<a l:href="#${noteId.get(r.note)}" type="note">${t}</a>`; continue; }
       if (r.va === 'superscript') t = `<sup>${t}</sup>`;
       if (r.va === 'subscript') t = `<sub>${t}</sub>`;
       if (r.s) t = `<strikethrough>${t}</strikethrough>`;
       if (r.b) t = `<strong>${t}</strong>`;
       if (r.i) t = `<emphasis>${t}</emphasis>`;
+      if (r.href) t = `<a l:href="${escapeXml(r.href)}">${t}</a>`;
       cur += t;
     }
     flush();
@@ -3735,18 +5515,23 @@ async function htmlToFb2(html, title) {
   const uid = (crypto.randomUUID && crypto.randomUUID()) || String(Date.now());
   // в FB2 секция должна начинаться с текста, а не с картинки/таблицы — тогда добавляем пустую строку
   const xml = sections.map((s) => `<section>${s.title ? `<title>${s.title}</title>` : ''}\n${s.body.join('\n') || '<empty-line/>'}\n</section>`).join('\n');
+  const notesXml = notes.map((n) => {
+    const body = collectBlocks(n.box).flatMap((b) => (b.table ? b.table.map((row) => `<p>${row.map((c) => inline(c.runs)).join(' ')}</p>`) : b.runs ? paras(b.runs) : []));
+    return `<section id="${noteId.get(n.id)}"><title><p>${escapeXml(n.num)}</p></title>\n${body.join('\n') || '<empty-line/>'}\n</section>`;
+  }).join('\n');
+  const [, first, last] = /^(?:(.*)\s)?(\S*)$/.exec((meta.author || '').trim().replace(/\s+/g, ' ')) || [];
   const binaries = Object.values(images).map((im) => `<binary id="${im.id}" content-type="image/${im.ext}">${im.b64}</binary>`).join('\n');
   return `<?xml version="1.0" encoding="UTF-8"?>
 <FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink">
 <description>
-<title-info><genre>prose</genre><author><first-name></first-name><last-name></last-name></author><book-title>${escapeXml(title)}</book-title><lang>ru</lang></title-info>
+<title-info><genre>prose</genre><author><first-name>${escapeXml(first || '')}</first-name><last-name>${escapeXml(last || '')}</last-name></author><book-title>${escapeXml(title)}</book-title><lang>${escapeXml(meta.lang || 'ru')}</lang></title-info>
 <document-info><author><nickname>BullConvert</nickname></author><program-used>BullConvert</program-used><date value="${date}">${date}</date><id>${uid}</id><version>1.0</version></document-info>
 </description>
 <body>
 <title><p>${escapeXml(title)}</p></title>
 ${xml}
 </body>
-${binaries}
+${notes.length ? `<body name="notes">\n<title><p>Примечания</p></title>\n${notesXml}\n</body>\n` : ''}${binaries}
 </FictionBook>
 `;
 }
@@ -3754,12 +5539,47 @@ ${binaries}
 async function convertDoc(file, ext, target, opts, onProgress, onStatus, htmlOverride) {
   const c = canon(ext);
   const title = baseOf(file.name);
-  if ((c === 'pdf' || c === 'djvu') && (target === 'png' || target === 'jpg')) return pagesToImages(file, c, target, opts, onProgress, onStatus);
-  if ((c === 'srt' || c === 'vtt' || c === 'ass') && (target === 'srt' || target === 'vtt')) return convertSubtitles(file, target);
+  if (ext === 'ai') { // Illustrator с 9-й версии хранит рисунок как PDF
+    const head = new Uint8Array(await file.slice(0, 1024).arrayBuffer());
+    if (!String.fromCharCode(...head).includes('%PDF')) throw new Error('Этот файл AI сохранён без PDF-совместимости (старый Illustrator). Пересохраните его в Illustrator с галочкой «Создать PDF-совместимый файл».');
+    if (target === 'pdf') return new Blob([file], { type: 'application/pdf' });
+  }
+  if (c === 'xps' && target === 'pdf') return pagesToPdf(file, c, opts, onProgress, onStatus);
+  if ((c === 'pdf' || c === 'djvu' || c === 'xps') && (target === 'png' || target === 'jpg')) return pagesToImages(file, c, target, opts, onProgress, onStatus);
+  if ((c === 'srt' || c === 'vtt' || c === 'ass') && ['srt', 'vtt', 'ass', 'sbv', 'lrc'].includes(target)) return convertSubtitles(file, target);
   if ((c === 'pdf' || c === 'djvu') && target === 'pptx') return pagesToPptx(file, c, opts, onProgress, onStatus);
+  if ((c === 'pdf' || c === 'djvu' || c === 'xps') && target === 'tiff') return pagesToTiff(file, c, onProgress, onStatus);
+  if ((c === 'pdf' || c === 'djvu') && target === 'cbz') {
+    const r = await pagesToImages(file, c, 'jpg', opts, onProgress, onStatus);
+    let blob = r.blob || r;
+    if (!r.blob) { await loadLib('jszip'); const z = new JSZip(); z.file(`${title}_стр1.jpg`, blob); blob = await z.generateAsync({ type: 'blob' }); }
+    return { blob: new Blob([blob], { type: MIME.cbz }), ext: 'cbz' };
+  }
+  // ODP → PPTX: слайды через PDF, каждый — картинкой
+  if (c === 'odp' && target === 'pptx') {
+    const pdf = await convertDoc(file, ext, 'pdf', opts, () => {}, onStatus, htmlOverride);
+    return pagesToPptx(new File([pdf.blob || pdf], `${title}.pdf`), 'pdf', opts, onProgress, onStatus);
+  }
   if (c === 'eml' && target === 'attach') return emlAttachments(file);
   if (c === 'pdf' && target === 'xlsx') return pdfToXlsx(file, onProgress, onStatus);
   if (c === 'djvu' && target === 'pdf' && !htmlOverride) return pagesToPdf(file, c, opts, onProgress, onStatus);
+  // старый DOC: сначала в DOCX со всем оформлением, дальше — как любой DOCX. Word 6/95 и повреждённые — простым разбором ниже
+  if (c === 'doc' && !htmlOverride && typeof doc97ToDocx === 'function') {
+    try {
+      onStatus('Чтение старого формата Office…');
+      const docx = await doc97ToDocx(file, onStatus);
+      return target === 'docx' ? docx : await convertDoc(new File([docx], `${title}.docx`), 'docx', target, opts, onProgress, onStatus);
+    } catch (e) { console.warn('Подробный разбор DOC не удался, беру простой:', e); }
+  }
+  // RTF и ODT — так же: сначала DOCX со всем оформлением
+  if ((c === 'rtf' || c === 'odt') && !htmlOverride && typeof richDocx === 'function') {
+    try {
+      await guardZipFile(file);
+      const docx = await (c === 'rtf' ? rtfToDocx : odtToDocx)(file, onStatus);
+      return target === 'docx' ? docx : await convertDoc(new File([docx], `${title}.docx`), 'docx', target, opts, onProgress, onStatus);
+    } catch (e) { console.warn('Подробный разбор не удался, беру простой:', e); }
+  }
+  if (target === 'xlsx' && c !== 'pdf') return tablesToXlsx(htmlOverride ?? await docToHtml(file, ext, onProgress, onStatus));
   // DOCX → PDF/картинки: вёрстка прямо по разметке Word (поля, отступы, таблицы, шрифты как в документе)
   if (c === 'docx' && !htmlOverride && ['pdf', 'png', 'jpg'].includes(target)) {
     try {
@@ -3784,10 +5604,19 @@ async function convertDoc(file, ext, target, opts, onProgress, onStatus, htmlOve
     return { blob: await docxToGost(docxBlob), ext: 'docx', suffix: ' (ГОСТ)', note: 'поля 30/15/20/20, Times New Roman 14, интервал 1,5' };
   }
 
+  // отчёт с рамками из знаков (программы DOS): моноширинный шрифт, строки и пробелы как есть
+  if (c === 'txt' && target === 'pdf' && !htmlOverride && file.size <= 1048576) {
+    const text = await readText(file);
+    if ((text.match(/[\u2500-\u259f]/g) || []).length >= 10) {
+      const docx = await htmlToDocx(`<pre>${escapeHtml(text.replace(/\r\n?/g, '\n').replace(/\t/g, '        '))}</pre>`);
+      return (await docxToPdf(new File([docx], `${title}.docx`), onStatus)).blob;
+    }
+  }
   // большой простой текст → PDF напрямую (универсальная вёрстка на таком объёме работает минутами)
   if (c === 'txt' && target === 'pdf' && !htmlOverride && file.size > 150 * 1024) return textToPdfFast(await readText(file), title, onStatus);
   // htmlOverride — текст, отредактированный пользователем в конвертере
-  let html = htmlOverride ?? await docToHtml(file, ext, onProgress, onStatus);
+  const images = target === 'docx' ? new Map() : null; // фото страниц PDF — отдельно от текста
+  let html = htmlOverride ?? await docToHtml(file, ext, onProgress, onStatus, images);
   // формулы: в HTML остаются настоящими (MathML), в TXT/Markdown — линейной записью, в остальных — картинками
   if (typeof mathToImages === 'function' && /<math[\s>]/i.test(html)) {
     if (target === 'txt' || target === 'md') html = mathToLinear(html);
@@ -3818,16 +5647,26 @@ async function convertDoc(file, ext, target, opts, onProgress, onStatus, htmlOve
       td.addRule('tables', {
         filter: 'table',
         replacement: (content, node) => {
-          const rows = [...node.rows].map((tr) => [...tr.cells].map((c) =>
-            c.textContent.replace(/\s+/g, ' ').trim().replace(/\|/g, '\\|')));
+          // объединённые ячейки: текст в первой, остальные места пустые — столбцы не съезжают
+          const rows = [...node.rows].map(() => []);
+          [...node.rows].forEach((tr, y) => {
+            let x = 0;
+            for (const c of tr.cells) {
+              while (rows[y][x] !== undefined) x++;
+              const w = Math.min(100, c.colSpan || 1), h = Math.min(rows.length - y, c.rowSpan || 1);
+              for (let i = 0; i < h; i++) for (let k = 0; k < w; k++) rows[y + i][x + k] = '';
+              rows[y][x] = cellText(c).replace(/\|/g, '\\|');
+              x += w;
+            }
+          });
           if (!rows.length) return '';
           const cols = Math.max(...rows.map((r) => r.length));
           const line = (r) => `| ${Array.from({ length: cols }, (_, i) => r[i] || '').join(' | ')} |`;
           return '\n\n' + [line(rows[0]), `| ${Array(cols).fill('---').join(' | ')} |`, ...rows.slice(1).map(line)].join('\n') + '\n\n';
         },
       });
-      const md = td.turndown(html);
-      if (!md.trim() && /<img\b/i.test(html)) throw new Error('В файле только картинки, текста нет. Выберите Word, HTML или JPG.');
+      const md = td.turndown(html.replace(/ href="([^"]*)"/g, (m, u) => ` href="${u.trim().replace(/ /g, '%20')}"`)); // пробел в адресе обрывает ссылку Markdown
+      if (!md.replace(/[\s*_-]/g, '') && /<img\b/i.test(html)) throw new Error('В файле только картинки, текста нет. Выберите Word, HTML или JPG.');
       return new Blob([md], { type: MIME.md });
     }
     case 'pdf':
@@ -3835,22 +5674,83 @@ async function convertDoc(file, ext, target, opts, onProgress, onStatus, htmlOve
       // слайды старого PowerPoint — на альбомных листах
       if (c === 'ppt' || c === 'odp') return htmlToPdfText(html, title, { landscape: true }).catch(() => htmlToPdf(html, title));
       return htmlToPdf(html, title);
-    case 'docx': return htmlToDocx(html);
+    case 'docx': return htmlToDocx(html, images);
     case 'odt': return htmlToOdt(html);
     case 'rtf': return htmlToRtf(html);
-    case 'epub': return htmlToEpub(html, title);
-    case 'fb2': return new Blob([await htmlToFb2(html, title)], { type: MIME.fb2 });
+    case 'epub': return htmlToEpub(html, title, await bookMeta(file, c));
+    case 'fb2': return new Blob([await htmlToFb2(html, title, await bookMeta(file, c))], { type: MIME.fb2 });
   }
   throw new Error('Неизвестный целевой формат.');
 }
 
 /* ========================= АУДИО И ВИДЕО ========================= */
 
+/** AIFF/AIFC (без сжатия) и Sun AU → AudioBuffer; для других файлов — null */
+function decodePcmAudio(ab) {
+  const v = new DataView(ab), s4 = (o) => String.fromCharCode(v.getUint8(o), v.getUint8(o + 1), v.getUint8(o + 2), v.getUint8(o + 3));
+  if (ab.byteLength < 28) return null;
+  let ch, rate, bits, data, len, le = false, enc = 'pcm';
+  if (s4(0) === 'FORM' && (s4(8) === 'AIFF' || s4(8) === 'AIFC')) {
+    for (let o = 12; o + 8 <= ab.byteLength;) {
+      const id = s4(o), size = v.getUint32(o + 4);
+      if (id === 'COMM') {
+        ch = v.getUint16(o + 8); bits = v.getUint16(o + 14);
+        const e = (v.getUint16(o + 16) & 0x7FFF) - 16383;
+        rate = Math.round(v.getUint32(o + 18) * 2 ** (e - 31) + v.getUint32(o + 22) * 2 ** (e - 63));
+        if (s4(8) === 'AIFC') { const c = s4(o + 26); if (c === 'sowt') le = true; else if (c === 'fl32' || c === 'FL32') enc = 'float'; else if (c === 'ulaw' || c === 'ULAW') { enc = 'ulaw'; bits = 8; } else if (!['NONE', 'twos', 'in24', 'in32'].includes(c)) throw new Error(`Сжатый AIFF (${c}) браузер не читает.`); }
+      } else if (id === 'SSND') { const off = v.getUint32(o + 8); data = o + 16 + off; len = size - 8 - off; }
+      o += 8 + size + (size & 1);
+    }
+  } else if (s4(0) === '.snd') {
+    data = v.getUint32(4); len = v.getUint32(8); ch = v.getUint32(20); rate = v.getUint32(16);
+    const code = v.getUint32(12);
+    bits = { 1: 8, 2: 8, 3: 16, 4: 24, 5: 32, 6: 32 }[code];
+    if (code === 6) enc = 'float';
+    if (code === 1) enc = 'ulaw'; // μ-law — самый частый вид старых .au
+    if (!bits) throw new Error('Этот вид файла AU (сжатый) браузер не читает.');
+    if (len === 0xFFFFFFFF) len = ab.byteLength - data;
+  } else return null;
+  if (!(ch > 0 && ch <= 32 && rate > 0 && bits && data != null)) throw new Error('Файл звука повреждён.');
+  const bps = Math.ceil(bits / 8), frames = Math.floor(Math.min(len, ab.byteLength - data) / (bps * ch));
+  if (!(frames > 0)) throw new Error('В файле нет звука.');
+  const out = new AudioBuffer({ length: frames, numberOfChannels: ch, sampleRate: Math.min(384000, Math.max(3000, rate)) });
+  const chans = Array.from({ length: ch }, (_, c) => out.getChannelData(c));
+  let o = data;
+  for (let i = 0; i < frames; i++) for (let c = 0; c < ch; c++, o += bps) {
+    let x;
+    if (enc === 'float') x = v.getFloat32(o, le);
+    else if (enc === 'ulaw') { const u = ~v.getUint8(o) & 255, e = (u >> 4) & 7, m = u & 15, s = ((m << 3) + 132 << e) - 132; x = (u & 128 ? -s : s) / 32768; }
+    else if (bps === 1) x = v.getInt8(o) / 128; // 8 бит в AIFF и AU — со знаком
+    else if (bps === 2) x = v.getInt16(o, le) / 32768;
+    else if (bps === 3) x = (le ? (v.getInt8(o + 2) << 16) | (v.getUint8(o + 1) << 8) | v.getUint8(o) : (v.getInt8(o) << 16) | (v.getUint8(o + 1) << 8) | v.getUint8(o + 2)) / 8388608;
+    else x = v.getInt32(o, le) / 2147483648;
+    chans[c][i] = x;
+  }
+  return out;
+}
+
+/** AMR (диктофоны, старые телефоны) → AudioBuffer; модуль opencore-amr (Apache-2.0) встроен в один файл ≈240 КБ */
+async function decodeAmr(raw) {
+  let decode;
+  try { decode = (await import(vendorUrl('npm/@audio/decode-amr@1.3.1/decode-amr.js'))).default; }
+  catch (e) { throw new Error('Не удалось загрузить модуль для AMR. Обновите страницу.', { cause: e }); }
+  const { channelData, sampleRate } = await decode(new Uint8Array(raw));
+  if (!channelData.length || !channelData[0].length) throw new Error('В файле AMR нет звука (файл повреждён?).');
+  const buf = new AudioBuffer({ length: channelData[0].length, sampleRate, numberOfChannels: 1 });
+  buf.copyToChannel(channelData[0], 0);
+  return buf;
+}
+
 async function decodeAudio(file) {
+  const raw = await file.arrayBuffer();
+  const pcm = decodePcmAudio(raw);
+  if (pcm) return pcm;
+  const head = new Uint8Array(raw, 0, Math.min(9, raw.byteLength));
+  if (String.fromCharCode(...head).startsWith('#!AMR')) return decodeAmr(raw);
   const Ctx = window.AudioContext || window.webkitAudioContext;
   const ctx = new Ctx();
   try {
-    return await ctx.decodeAudioData(await file.arrayBuffer());
+    return await ctx.decodeAudioData(raw);
   } catch {
     throw new Error('Браузер не смог прочитать звук из этого файла (кодек не поддерживается или нет звуковой дорожки).');
   } finally {
@@ -3865,6 +5765,91 @@ function floatTo16(f32) {
     out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
   }
   return out;
+}
+
+/** AIFF (Apple): 16 бит, big-endian; частота — 80-битным числом */
+function encodeAIFF(buf) {
+  const ch = buf.numberOfChannels, rate = buf.sampleRate, len = buf.length, dataSize = len * ch * 2;
+  const ab = new ArrayBuffer(54 + dataSize), v = new DataView(ab);
+  const str = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  str(0, 'FORM'); v.setUint32(4, 46 + dataSize); str(8, 'AIFF');
+  str(12, 'COMM'); v.setUint32(16, 18); v.setUint16(20, ch); v.setUint32(22, len); v.setUint16(26, 16);
+  const e = Math.floor(Math.log2(rate)); // частота как 80-битное число с плавающей точкой
+  v.setUint16(28, 16383 + e); v.setUint32(30, Math.floor(rate / 2 ** (e - 31)) >>> 0); v.setUint32(34, 0);
+  str(38, 'SSND'); v.setUint32(42, 8 + dataSize); v.setUint32(46, 0); v.setUint32(50, 0);
+  const chans = Array.from({ length: ch }, (_, c) => buf.getChannelData(c));
+  let o = 54;
+  for (let i = 0; i < len; i++) for (let c = 0; c < ch; c++) { const s = Math.max(-1, Math.min(1, chans[c][i])); v.setInt16(o, s < 0 ? s * 0x8000 : s * 0x7fff); o += 2; }
+  return new Blob([ab], { type: MIME.aiff });
+}
+
+/** Многостраничный TIFF (RGB, сжатие PackBits — открывается везде): страница — 150 dpi */
+async function pagesToTiff(file, ext, onProgress, onStatus) {
+  const pages = [];
+  let total = 0;
+  for await (const pg of pagesOf(file, ext)) {
+    onStatus(`Страница ${pg.index} из ${pg.total}…`);
+    let c = await pg.canvas();
+    if (c.width > 1240) { const s = document.createElement('canvas'); s.width = 1240; s.height = Math.round(c.height * 1240 / c.width); s.getContext('2d').drawImage(c, 0, 0, s.width, s.height); c.width = 0; c = s; }
+    const w = c.width, h = c.height, g = c.getContext('2d');
+    g.globalCompositeOperation = 'destination-over'; g.fillStyle = '#fff'; g.fillRect(0, 0, w, h);
+    const px = g.getImageData(0, 0, w, h).data;
+    c.width = c.height = 0;
+    if (pg.release) pg.release();
+    // PackBits по строкам: одинаковые байты (белые поля) сжимаются в разы
+    const out = new Uint8Array(w * h * 3 + Math.ceil(w * 3 / 128) * h + 16);
+    let o = 0;
+    const row = new Uint8Array(w * 3);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) { const s = (y * w + x) * 4; row[x * 3] = px[s]; row[x * 3 + 1] = px[s + 1]; row[x * 3 + 2] = px[s + 2]; }
+      let i = 0;
+      while (i < row.length) {
+        let r = 1;
+        while (i + r < row.length && r < 128 && row[i + r] === row[i]) r++;
+        if (r > 2) { out[o++] = 257 - r; out[o++] = row[i]; i += r; continue; }
+        let j = i;
+        while (j < row.length && j - i < 128 && !(j + 2 < row.length && row[j] === row[j + 1] && row[j] === row[j + 2])) j++;
+        out[o++] = j - i - 1; out.set(row.subarray(i, j), o); o += j - i; i = j;
+      }
+    }
+    total += o;
+    if (total > 1500 * 1024 * 1024) throw new Error('TIFF получится больше 1,5 ГБ. Выберите PNG или JPG.');
+    pages.push({ w, h, data: out.slice(0, o) });
+    onProgress(pg.index / pg.total * 0.95);
+  }
+  // файл: заголовок, затем для каждой страницы данные и её каталог тегов (IFD)
+  const TAGS = 12, ifdSize = 2 + TAGS * 12 + 4 + 6 + 16; // + BitsPerSample (3×2) + разрешение (2×8)
+  const size = 8 + pages.reduce((n, p) => n + p.data.length + (p.data.length & 1) + ifdSize, 0);
+  const ab = new Uint8Array(size), v = new DataView(ab.buffer);
+  v.setUint16(0, 0x4949); v.setUint16(2, 42, true);
+  let o = 8, link = 4;
+  for (const p of pages) {
+    const dataAt = o; ab.set(p.data, o); o += p.data.length + (p.data.length & 1);
+    v.setUint32(link, o, true);
+    const ifd = o, extra = ifd + 2 + TAGS * 12 + 4;
+    v.setUint16(ifd, TAGS, true);
+    let t = ifd + 2;
+    const tag = (id, type, count, val) => { v.setUint16(t, id, true); v.setUint16(t + 2, type, true); v.setUint32(t + 4, count, true); if (type === 3 && count === 1) v.setUint16(t + 8, val, true); else v.setUint32(t + 8, val, true); t += 12; };
+    tag(256, 4, 1, p.w); tag(257, 4, 1, p.h); tag(258, 3, 3, extra); tag(259, 3, 1, 32773); tag(262, 3, 1, 2);
+    tag(273, 4, 1, dataAt); tag(277, 3, 1, 3); tag(278, 4, 1, p.h); tag(279, 4, 1, p.data.length);
+    tag(282, 5, 1, extra + 6); tag(283, 5, 1, extra + 14); tag(296, 3, 1, 2);
+    link = t; v.setUint32(t, 0, true);
+    for (let k = 0; k < 3; k++) v.setUint16(extra + k * 2, 8, true);
+    v.setUint32(extra + 6, 150, true); v.setUint32(extra + 10, 1, true); v.setUint32(extra + 14, 150, true); v.setUint32(extra + 18, 1, true);
+    o = ifd + ifdSize;
+  }
+  return pages.length > 1 ? { blob: new Blob([ab], { type: MIME.tiff }), ext: 'tiff', note: `${pages.length} стр.` } : new Blob([ab], { type: MIME.tiff });
+}
+
+/** Таблицы из документа (Word, ODT, RTF, HTML, Markdown) → книга Excel: каждая таблица — свой лист */
+async function tablesToXlsx(html) {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const tables = [...doc.querySelectorAll('table')].filter((t) => !t.parentElement.closest('table'));
+  if (!tables.length) throw new Error('В документе нет таблиц — переводить в Excel нечего.');
+  await loadLib('xlsx');
+  const wb = XLSX.utils.book_new();
+  tables.forEach((t, i) => XLSX.utils.book_append_sheet(wb, XLSX.utils.table_to_sheet(t, { raw: false }), `Таблица ${i + 1}`));
+  return { blob: new Blob([XLSX.write(wb, { type: 'array', bookType: 'xlsx', compression: true })], { type: MIME.xlsx }), ext: 'xlsx', note: `таблиц: ${tables.length}` };
 }
 
 function encodeWAV(buf) {
@@ -3889,6 +5874,11 @@ function encodeWAV(buf) {
   return new Blob([ab], { type: MIME.wav });
 }
 
+/** Не больше, чем занимает весь исходный файл: 320 кбит/с из слабого звука — лишний вес без пользы */
+const mp3Kbps = (want, file, seconds) => {
+  const src = file && seconds > 0 ? file.size * 8 / seconds / 1000 * 1.05 : Infinity;
+  return [320, 256, 224, 192, 160, 128, 96].find((k) => k <= Math.min(want || 192, src)) || 96;
+};
 async function encodeMP3(buf, kbps, onProgress) {
   await loadLib('lame');
   const ch = Math.min(2, buf.numberOfChannels);
@@ -3907,6 +5897,68 @@ async function encodeMP3(buf, kbps, onProgress) {
   return new Blob(parts, { type: MIME.mp3 });
 }
 
+/**
+ * Звук → MP3 потоком: Mediabunny достаёт звук кусками (WebCodecs), lamejs кодирует в отдельном потоке (mp3.js).
+ * null — так нельзя (нет WebCodecs, редкий кодек, частота выше 48 кГц): тогда старый путь целиком.
+ */
+async function mp3Stream(file, kbps, trim, onProgress, onStatus) {
+  if (typeof AudioDecoder === 'undefined' || typeof Worker === 'undefined') return null;
+  const M = await mediabunny();
+  const input = new M.Input({ source: new M.BlobSource(file), formats: M.ALL_FORMATS });
+  let worker = null;
+  try {
+    const track = await input.getPrimaryAudioTrack();
+    if (!track || !(await track.canDecode())) return null;
+    const sr = track.sampleRate, ch = Math.min(2, track.numberOfChannels);
+    if (![8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000].includes(sr)) return null;
+    const total = await track.computeDuration();
+    const from = (trim && trim.start) || 0, to = Math.min(total, (trim && trim.end) || total);
+    worker = new Worker('mp3.js');
+    let wait = null;
+    worker.onmessage = ({ data }) => { const w = wait; wait = null; if (w) (data.error ? w.reject(new Error(data.error)) : w.resolve(data)); };
+    worker.onerror = () => { const w = wait; wait = null; if (w) w.reject(new Error('кодировщик MP3 не загрузился')); };
+    // поток, убитый системой без события error, не должен подвесить очередь: не больше 60 с на кусок
+    const ask = (msg, tr) => new Promise((resolve, reject) => {
+      const t = setTimeout(() => { wait = null; reject(new Error('кодировщик MP3 не отвечает')); }, 60000);
+      wait = { resolve: (v) => { clearTimeout(t); resolve(v); }, reject: (e) => { clearTimeout(t); reject(e); } };
+      worker.postMessage(msg, tr || []);
+    });
+    await ask({ init: { ch, sr, kbps: mp3Kbps(kbps, file, total), lib: new URL(CDN.lame, location.href).href } });
+    onStatus('Перевод звука в MP3…');
+    const parts = [];
+    const sink = new M.AudioSampleSink(track);
+    const to16 = (f) => { const o = new Int16Array(f.length); for (let i = 0; i < f.length; i++) { const s = f[i] < -1 ? -1 : f[i] > 1 ? 1 : f[i]; o[i] = s < 0 ? s * 0x8000 : s * 0x7fff; } return o; };
+    let L = [], R = [], have = 0;
+    const send = async () => {
+      if (!have) return;
+      const join = (a) => { const o = new Float32Array(have); let p = 0; for (const x of a) { o.set(x, p); p += x.length; } return o; };
+      const l = to16(join(L)), r = ch > 1 ? to16(join(R)) : null;
+      L = []; R = []; have = 0;
+      const { mp3 } = await ask({ pcm: r ? [l, r] : [l] }, r ? [l.buffer, r.buffer] : [l.buffer]);
+      if (mp3.length) parts.push(mp3);
+    };
+    for await (const s of sink.samples(from, to)) {
+      try {
+        const n = s.numberOfFrames, l = new Float32Array(n);
+        s.copyTo(l, { planeIndex: 0, format: 'f32-planar' });
+        L.push(l);
+        if (ch > 1) { const r = new Float32Array(n); s.copyTo(r, { planeIndex: Math.min(1, s.numberOfChannels - 1), format: 'f32-planar' }); R.push(r); }
+        have += n;
+        onProgress(Math.min(0.99, (s.timestamp - from) / Math.max(0.01, to - from)));
+      } finally { s.close(); }
+      if (have >= sr * 4) await send(); // ~4 секунды звука за раз
+    }
+    await send();
+    const { mp3 } = await ask({ flush: true });
+    if (mp3.length) parts.push(mp3);
+    if (!parts.length) return null;
+    return new Blob(parts, { type: MIME.mp3 });
+  } finally {
+    if (worker) worker.terminate();
+    input.dispose && input.dispose();
+  }
+}
+
 /** Перекодирование видео (WEBM или MP4) записью воспроизведения — идёт в реальном времени */
 async function recordVideo(file, target, onProgress, trim) {
   if (!window.MediaRecorder) throw new Error('Этот браузер не поддерживает запись видео.');
@@ -3917,16 +5969,18 @@ async function recordVideo(file, target, onProgress, trim) {
   const video = document.createElement('video');
   video.src = url;
   video.playsInline = true;
-  let actx;
+  let actx, rec = null;
   try {
     await new Promise((res, rej) => {
       video.onloadedmetadata = res;
       video.onerror = () => rej(new Error('Браузер не может воспроизвести это видео (кодек не поддерживается).'));
     });
+    const capture = video.captureStream ? () => video.captureStream() : video.mozCaptureStream ? () => video.mozCaptureStream() : null;
+    if (!capture) throw new Error('Этот браузер не умеет перекодировать видео. Откройте сайт в Chrome, Edge или Firefox.');
     actx = new (window.AudioContext || window.webkitAudioContext)();
     const dest = actx.createMediaStreamDestination();
     actx.createMediaElementSource(video).connect(dest);
-    const cap = video.captureStream ? video.captureStream() : video.mozCaptureStream();
+    const cap = capture();
 
     await video.play();
     video.pause();
@@ -3935,10 +5989,11 @@ async function recordVideo(file, target, onProgress, trim) {
     await new Promise((r) => { video.onseeked = r; });
 
     const stream = new MediaStream([...cap.getVideoTracks(), ...dest.stream.getAudioTracks()]);
-    const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 4_000_000 });
+    rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 4_000_000 });
     const chunks = [];
     rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
-    const done = new Promise((r) => { rec.onstop = r; });
+    // видео испорчено посреди записи — без этого ожидание не кончилось бы никогда
+    const done = new Promise((r, rej) => { rec.onstop = r; video.onerror = () => rej(new Error('Видео повреждено: браузер не смог дочитать его до конца.')); });
 
     const stop = () => { video.pause(); if (rec.state !== 'inactive') rec.stop(); };
     video.ontimeupdate = () => {
@@ -3953,6 +6008,7 @@ async function recordVideo(file, target, onProgress, trim) {
     return new Blob(chunks, { type: MIME[target] });
   } finally {
     video.pause();
+    if (rec && rec.state !== 'inactive') try { rec.stop(); } catch { /* уже остановлен */ }
     URL.revokeObjectURL(url);
     if (actx) actx.close();
   }
@@ -3978,7 +6034,12 @@ async function openVideo(file) {
     await new Promise((r) => { video.onseeked = r; setTimeout(r, 3000); });
   }
   const dur = isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
-  const seek = (t) => new Promise((r) => { video.onseeked = r; video.currentTime = Math.min(t, Math.max(0, dur - 0.01)); });
+  // перемотка: если кадр так и не нашёлся (испорченный файл) — ошибка через 15 с вместо вечного ожидания
+  const seek = (t) => new Promise((r, rej) => {
+    const to = setTimeout(() => rej(new Error('Видео повреждено: не удалось перейти к нужному месту.')), 15000);
+    video.onseeked = () => { clearTimeout(to); r(); };
+    video.currentTime = dur ? Math.min(t, Math.max(0, dur - 0.01)) : t; // длительность неизвестна — не ограничиваем
+  });
   return { video, dur, seek, close: () => URL.revokeObjectURL(url) };
 }
 
@@ -4011,7 +6072,7 @@ async function videoToGif(file, onProgress, onStatus, trim) {
 }
 
 /** Видео → кадры JPG в ZIP: по кадру в секунду (для коротких — чаще), не больше 300 кадров */
-async function videoFrames(file, onProgress, onStatus, opts) {
+async function videoFrames(file, onProgress, onStatus, opts, png = false) {
   const v = await openVideo(file);
   try {
     const trim = opts.trim;
@@ -4031,7 +6092,7 @@ async function videoFrames(file, onProgress, onStatus, opts) {
       await v.seek(t);
       ctx.drawImage(v.video, 0, 0, c.width, c.height);
       const mm = String(Math.floor(t / 60)).padStart(2, '0'), ss = (t % 60).toFixed(1).padStart(4, '0').replace('.', ',');
-      zip.file(`${base}_${mm}-${ss}.jpg`, await canvasToBlob(c, 'image/jpeg', opts.quality || 0.9));
+      zip.file(`${base}_${mm}-${ss}.${png ? 'png' : 'jpg'}`, png ? await canvasToBlob(c, 'image/png') : await canvasToBlob(c, 'image/jpeg', opts.quality || 0.9));
       onStatus(`Кадр ${f + 1} из ${total}…`);
       onProgress((f + 1) / total * 0.9);
     }
@@ -4044,25 +6105,217 @@ function sliceAudio(buf, start, end) {
   const a = Math.max(0, Math.floor(start * buf.sampleRate));
   const b = Math.min(buf.length, end ? Math.floor(end * buf.sampleRate) : buf.length);
   if (b <= a) throw new Error('Неверный отрезок: конец раньше начала.');
-  const chans = Array.from({ length: buf.numberOfChannels }, (_, c) => buf.getChannelData(c).subarray(a, b));
-  return { numberOfChannels: buf.numberOfChannels, sampleRate: buf.sampleRate, length: b - a, getChannelData: (c) => chans[c] };
+  // настоящий AudioBuffer: его требует модуль видео (звук → MP4)
+  const out = new AudioBuffer({ length: b - a, numberOfChannels: buf.numberOfChannels, sampleRate: buf.sampleRate });
+  for (let c = 0; c < buf.numberOfChannels; c++) out.copyToChannel(buf.getChannelData(c).subarray(a, b), c);
+  return out;
+}
+
+let mbPromise = null;
+const mediabunny = () => (mbPromise ||= import(vendorUrl('npm/mediabunny@1.66.8/dist/bundles/mediabunny.min.mjs'))
+  .catch((e) => { mbPromise = null; throw new Error('Не удалось загрузить модуль видео. Обновите страницу.', { cause: e }); }));
+
+/** Видео и звук через Mediabunny: где можно — без перекодирования (MKV → MP4 за секунды), иначе на видеокарте */
+async function mediaConvert(file, target, trim, onProgress, onStatus) {
+  const M = await mediabunny();
+  const Format = { mp4: M.Mp4OutputFormat, m4a: M.Mp4OutputFormat, m4r: M.Mp4OutputFormat, aac: M.AdtsOutputFormat, mov: M.MovOutputFormat,
+    webm: M.WebMOutputFormat, mkv: M.MkvOutputFormat, ogg: M.OggOutputFormat, opus: M.OggOutputFormat, flac: M.FlacOutputFormat }[target];
+  const audioOnly = AUDIO_OUT.includes(target);
+  const input = new M.Input({ source: new M.BlobSource(file), formats: M.ALL_FORMATS });
+  let cut = '';
+  try {
+    // рингтон iPhone — не длиннее 40 секунд
+    if (target === 'm4r' && (!trim || (trim.end || Infinity) - (trim.start || 0) > 40)) {
+      const from = (trim && trim.start) || 0, len = await input.computeDuration();
+      if (len - from > 40) { trim = { start: from, end: from + 40 }; cut = 'ℹ рингтон iPhone — первые 40 секунд (другой отрезок — через «Обрезать»)'; }
+    }
+    const output = new M.Output({ format: new Format(), target: new M.BufferTarget() });
+    // MP4 и MOV — с H.264 и AAC: их играют все плееры, телевизоры и телефоны (VP9/Opus внутри MP4 — не все)
+    const classic = ['mp4', 'mov'].includes(target);
+    const avc = classic && await M.canEncodeVideo('avc').catch(() => false);
+    const aac = classic && await M.canEncodeAudio('aac').catch(() => false);
+    const conv = await M.Conversion.init({
+      input, output,
+      ...(audioOnly ? { video: { discard: true }, audio: { codec: { m4a: 'aac', m4r: 'aac', aac: 'aac', ogg: 'opus', opus: 'opus', flac: 'flac' }[target] } }
+        : { ...(avc ? { video: { codec: 'avc' } } : {}), ...(aac ? { audio: { codec: 'aac' } } : {}) }),
+      ...(trim ? { trim: { start: trim.start || 0, ...(trim.end ? { end: trim.end } : {}) } } : {}),
+    });
+    const lost = conv.discardedTracks.map((d) => d.track.type);
+    if (!conv.isValid || (!audioOnly && lost.includes('video')) || (audioOnly && !conv.utilizedTracks.some((t) => t.type === 'audio'))) {
+      throw new Error(audioOnly ? 'В файле нет звука, который этот браузер может прочитать.' : 'Этот браузер не может перекодировать видео из этого файла.');
+    }
+    onStatus(lost.length ? 'Конвертация (часть дорожек не поддерживается)…' : 'Конвертация…');
+    conv.onProgress = (p) => onProgress(p);
+    await conv.execute();
+    const blob = new Blob([output.target.buffer], { type: MIME[target] });
+    if (lost.includes('audio')) return { blob, ext: target, warn: '⚠ звук этого формата браузер не смог перенести' };
+    return cut ? { blob, ext: target, warn: cut } : blob;
+  } finally {
+    try { input.dispose(); } catch { /* уже закрыт */ }
+  }
+}
+
+/** Видеодорожка для MP4/WEBM с чётными сторонами (H.264 иначе не кодирует) */
+async function videoWriter(M, target, w, h) {
+  const out = new M.Output({ format: target === 'webm' ? new M.WebMOutputFormat() : new M.Mp4OutputFormat({ fastStart: 'in-memory' }), target: new M.BufferTarget() });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(2, w + (w % 2)); canvas.height = Math.max(2, h + (h % 2));
+  const codec = target === 'webm' ? 'vp9' : 'avc';
+  if (!(await M.canEncodeVideo(codec, { width: canvas.width, height: canvas.height }))) throw new Error(`Этот браузер не умеет записывать видео ${target.toUpperCase()}.`);
+  const video = new M.CanvasSource(canvas, { codec, bitrate: M.QUALITY_HIGH });
+  out.addVideoTrack(video);
+  return { out, canvas, video };
+}
+
+/** Анимированный GIF → анимированный WEBP: кадры кодирует браузер, файл собираем сами (RIFF: VP8X, ANIM, ANMF). null — не получится */
+async function gifToAnimatedWebp(file, opts, onProgress) {
+  await loadLib('omggif');
+  const gif = new GifReader(new Uint8Array(await file.arrayBuffer()));
+  const w = gif.width, h = gif.height, n = gif.numFrames();
+  if (n < 2 || w > 16383 || h > 16383) return null;
+  const probe = document.createElement('canvas'); probe.width = probe.height = 1;
+  if (!probe.toDataURL('image/webp').startsWith('data:image/webp')) return null; // Safari не умеет WEBP
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d');
+  const pix = new Uint8ClampedArray(w * h * 4), img = new ImageData(pix, w, h);
+  const q = Math.min(1, opts.quality || 0.9);
+  const frames = [];
+  let prev = null, saved = null;
+  for (let i = 0; i < n; i++) {
+    const f = gif.frameInfo(i);
+    if (prev && prev.disposal === 2) for (let y = prev.y; y < prev.y + prev.height; y++) pix.fill(0, (y * w + prev.x) * 4, (y * w + prev.x + prev.width) * 4);
+    if (prev && prev.disposal === 3 && saved) pix.set(saved);
+    saved = f.disposal === 3 ? pix.slice() : null;
+    gif.decodeAndBlitFrameRGBA(i, pix);
+    g.putImageData(img, 0, 0);
+    const webp = new Uint8Array(await (await canvasToBlob(c, 'image/webp', q)).arrayBuffer());
+    // из одиночного WEBP берём только картинку (ALPH, VP8 / VP8L): VP8X и цветовой профиль ICCP внутри кадра запрещены
+    const parts = [];
+    for (let o = 12; o + 8 <= webp.length;) {
+      const id = String.fromCharCode(...webp.subarray(o, o + 4)), size = webp[o + 4] | (webp[o + 5] << 8) | (webp[o + 6] << 16) | (webp[o + 7] << 24);
+      if (['ALPH', 'VP8 ', 'VP8L'].includes(id)) parts.push(webp.subarray(o, o + 8 + size + (size & 1)));
+      o += 8 + size + (size & 1);
+    }
+    frames.push({ parts, ms: (f.delay > 1 ? f.delay : 10) * 10 });
+    prev = f;
+    onProgress((i + 1) / n * 0.95);
+  }
+  const u24 = (a, o, x) => { a[o] = x & 255; a[o + 1] = (x >> 8) & 255; a[o + 2] = (x >> 16) & 255; };
+  const chunk = (id, body) => { const len = body.length, a = new Uint8Array(8 + len + (len & 1)); for (let k = 0; k < 4; k++) a[k] = id.charCodeAt(k); new DataView(a.buffer).setUint32(4, len, true); a.set(body, 8); return a; };
+  const vp8x = new Uint8Array(10); vp8x[0] = 0x12; u24(vp8x, 4, w - 1); u24(vp8x, 7, h - 1); // анимация + прозрачность
+  const anim = new Uint8Array(6); // фон прозрачный, повторять бесконечно
+  const list = [chunk('VP8X', vp8x), chunk('ANIM', anim)];
+  for (const fr of frames) {
+    const size = fr.parts.reduce((s, p) => s + p.length, 0), body = new Uint8Array(16 + size);
+    u24(body, 6, w - 1); u24(body, 9, h - 1); u24(body, 12, Math.min(0xFFFFFF, fr.ms)); body[15] = 2; // кадр целиком, без наложения
+    let o = 16; for (const p of fr.parts) { body.set(p, o); o += p.length; }
+    list.push(chunk('ANMF', body));
+  }
+  const total = 4 + list.reduce((s, p) => s + p.length, 0), out = new Uint8Array(8 + total);
+  out.set([82, 73, 70, 70]); new DataView(out.buffer).setUint32(4, total, true); out.set([87, 69, 66, 80], 8);
+  let o = 12; for (const p of list) { out.set(p, o); o += p.length; }
+  return { blob: new Blob([out], { type: MIME.webp }), ext: 'webp', note: `анимация: ${n} кадров` };
+}
+
+/** Анимированный GIF → MP4/WEBM: кадры с их паузами, прозрачное — на белом */
+async function gifToVideo(file, target, onProgress) {
+  await loadLib('omggif');
+  const M = await mediabunny();
+  const gif = new GifReader(new Uint8Array(await file.arrayBuffer()));
+  const w = gif.width, h = gif.height, n = gif.numFrames();
+  if (w * h * n > 4e9) throw new Error('GIF слишком большой для видео.');
+  const { out, canvas, video } = await videoWriter(M, target, w, h);
+  const g = canvas.getContext('2d');
+  const pix = new Uint8ClampedArray(w * h * 4), frame = new ImageData(pix, w, h);
+  const tmp = document.createElement('canvas'); tmp.width = w; tmp.height = h;
+  const tg = tmp.getContext('2d');
+  await out.start();
+  let t = 0, saved = null, prev = null;
+  try {
+  for (let i = 0; i < n; i++) {
+    const f = gif.frameInfo(i);
+    if (prev && prev.disposal === 2) for (let y = prev.y; y < prev.y + prev.height; y++) pix.fill(0, (y * w + prev.x) * 4, (y * w + prev.x + prev.width) * 4);
+    if (prev && prev.disposal === 3 && saved) pix.set(saved);
+    saved = f.disposal === 3 ? pix.slice() : null;
+    gif.decodeAndBlitFrameRGBA(i, pix);
+    tg.putImageData(frame, 0, 0);
+    g.fillStyle = '#fff'; g.fillRect(0, 0, canvas.width, canvas.height); g.drawImage(tmp, 0, 0);
+    const d = (f.delay > 1 ? f.delay : 10) / 100; // браузеры показывают паузу 0–1 сотых как 0,1 с
+    await video.add(t, d);
+    t += d; prev = f;
+    onProgress((i + 1) / n);
+  }
+  video.close();
+  await out.finalize();
+  } catch (e) { await out.cancel().catch(() => {}); throw e; } // освобождаем кодировщик
+  return new Blob([out.target.buffer], { type: MIME[target] });
+}
+
+/** Звук → MP4 с неподвижной картинкой (название файла): так музыку и подкасты загружают на YouTube */
+async function audioToVideo(file, trim, onProgress, onStatus) {
+  const M = await mediabunny();
+  let buf = await decodeAudio(file);
+  if (trim) buf = sliceAudio(buf, trim.start, trim.end);
+  if (!(await M.canEncodeAudio('aac'))) throw new Error('Этот браузер не умеет записывать звук AAC для MP4.');
+  const { out, canvas, video } = await videoWriter(M, 'mp4', 1280, 720);
+  const audio = new M.AudioBufferSource({ codec: 'aac', bitrate: 192000 });
+  out.addAudioTrack(audio);
+  const g = canvas.getContext('2d');
+  const grad = g.createLinearGradient(0, 0, 1280, 720);
+  grad.addColorStop(0, '#1d2b24'); grad.addColorStop(1, '#3d5c4b');
+  g.fillStyle = grad; g.fillRect(0, 0, 1280, 720);
+  g.fillStyle = '#fff'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  let size = 64; const title = baseOf(file.name);
+  do { g.font = `600 ${size}px system-ui, sans-serif`; size -= 4; } while (g.measureText(title).width > 1120 && size > 24);
+  g.fillText(title, 640, 360, 1160);
+  onStatus('Сборка видео…');
+  await out.start();
+  try {
+  await audio.add(buf);
+  audio.close();
+  // картинка не меняется: кадр раз в 2 секунды — файл почти не больше самого звука
+  for (let t = 0; t < buf.duration; t += 2) { await video.add(t, Math.min(2, buf.duration - t)); onProgress(Math.min(1, t / buf.duration)); }
+  video.close();
+  await out.finalize();
+  } catch (e) { await out.cancel().catch(() => {}); throw e; }
+  return new Blob([out.target.buffer], { type: MIME.mp4 });
 }
 
 async function convertMedia(file, ext, target, opts, onProgress, onStatus = () => {}) {
   const trim = opts.trim || null;
-  if (target === 'webm' || target === 'mp4') return recordVideo(file, target, onProgress, trim);
+  if (AUDIO_OUT.includes(target)) return mediaConvert(file, target, trim, onProgress, onStatus);
+  if (target === 'mp4' && !VIDEO_EXT.includes(ext)) return audioToVideo(file, trim, onProgress, onStatus);
+  if (['mp4', 'webm', 'mkv', 'mov'].includes(target)) {
+    if (FAST_MEDIA) {
+      try { return await mediaConvert(file, target, trim, onProgress, onStatus); } catch (e) {
+        if (!['mp4', 'webm'].includes(target) || !recordable(target === 'mp4' ? MP4_TYPES : WEBM_TYPES)) throw e;
+        console.warn('Быстрая перекодировка не удалась — записываю в реальном времени:', e);
+        onStatus('Запись видео в реальном времени — не закрывайте вкладку…');
+      }
+    }
+    return recordVideo(file, target, onProgress, trim);
+  }
   if (target === 'gif') return videoToGif(file, onProgress, onStatus, trim);
-  if (target === 'frames') return videoFrames(file, onProgress, onStatus, opts);
+  if (target === 'frames' || target === 'framespng') return videoFrames(file, onProgress, onStatus, opts, target === 'framespng');
+  if (target === 'mp3') {
+    // по кускам: длинное видео или подкаст не раскладывается целиком в память (на телефоне вкладка падала)
+    const b = await mp3Stream(file, opts.bitrate, trim, onProgress, onStatus).catch((e) => { console.warn('MP3 по кускам не вышел, делаю целиком:', e); return null; });
+    if (b) return b;
+  }
   let buf = await decodeAudio(file);
+  const kbps = mp3Kbps(opts.bitrate, file, buf.duration);
   if (trim) buf = sliceAudio(buf, trim.start, trim.end);
   onProgress(0.1);
   if (target === 'wav') return encodeWAV(buf);
-  return encodeMP3(buf, opts.bitrate, (p) => onProgress(0.1 + p * 0.9));
+  if (target === 'aiff') return encodeAIFF(buf);
+  return encodeMP3(buf, kbps, (p) => onProgress(0.1 + p * 0.9));
 }
 
 /* ================== КОМПАС-3D / DWG / DXF (через сервер) ================== */
 
 const SERVER_ERRORS = {
+  KOMPAS_ERROR: 'КОМПАС-3D выдал ошибку при конвертации. Повторите; если не помогло — откройте файл в КОМПАС и пересохраните.',
+  TOO_LARGE: 'Файл слишком большой (больше 2 ГБ).',
   KOMPAS_NOT_INSTALLED: 'На этом компьютере не установлен КОМПАС-3D — без него файлы КОМПАС конвертировать нельзя.',
   KOMPAS_START_TIMEOUT: 'КОМПАС-3D не запустился за 3 минуты. Попробуйте ещё раз.',
   IMPORT_FAILED: 'КОМПАС не смог прочитать этот DWG/DXF.',
@@ -4168,8 +6421,9 @@ const setOfficeBlocked = (app) => { try { localStorage.setItem('bcOfficeBlocked_
 /** Документы: старые DOC/PPT и слайды PPTX — сначала через Office (если есть), иначе или при сбое — в браузере */
 async function convertDocument(item, opts, onProgress, onStatus) {
   const { file, ext, target } = item;
+  if (ext === 'cbz') return comicToPdf(file, onProgress);
   const c = canon(ext);
-  const browser = () => (c === 'pptx' && (target === 'pdf' || target === 'jpg') && !item.editedHtml
+  const browser = () => (c === 'pptx' && ['pdf', 'jpg', 'png'].includes(target) && !item.editedHtml
     ? slidesConvert(file, target, opts, onProgress, onStatus)
     : convertDoc(file, ext, target, opts, onProgress, onStatus, item.editedHtml));
   const app = officeApp(c);
@@ -4297,6 +6551,74 @@ async function convertCad(item, onStatus, targetOverride) {
 /* ============================ АРХИВЫ ============================ */
 
 /** Распаковка: ZIP — в браузере, остальное — встроенным tar Windows через сервер. Возвращает [{file, path}]. */
+/** «1 файл», «3 файла», «5 файлов» */
+const filesWord = (n) => `${n} ${n % 10 === 1 && n % 100 !== 11 ? 'файл' : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? 'файла' : 'файлов'}`;
+
+/** Архив → другой вид архива: распаковка (с теми же защитами) и запись через libarchive */
+async function repackArchive(file, ext, target, onStatus = () => {}) {
+  if (!REPACK[target]) throw new Error('Такой вид архива не поддерживается.');
+  const [format, compression, outExt] = REPACK[target];
+  onStatus('Распаковка…');
+  const entries = await extractArchive(file, canon(ext));
+  if (!entries.length) throw new Error('Архив пуст.');
+  onStatus('Упаковка…');
+  const files = entries.map((e) => ({ file: e.file, pathname: e.path ? `${e.path}/${e.file.name}` : e.file.name }));
+  const note = filesWord(entries.length);
+  if (target === 'zip') {
+    await loadLib('jszip');
+    const z = new JSZip();
+    for (const f of files) z.file(f.pathname, f.file, { date: new Date(f.file.lastModified || Date.now()) });
+    return { blob: await z.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 }, mimeType: MIME.zip }), ext: 'zip', note };
+  }
+  if (!format) {
+    const tar = makeTar(files);
+    if (compression !== 'gzip') return { blob: tar, ext: 'tar', note };
+    return { blob: await new Response(tar.stream().pipeThrough(new CompressionStream('gzip'))).blob(), ext: 'tar.gz', note };
+  }
+  // .tar.bz2 / .tar.xz: свой TAR (правильные имена), сжатие — libarchive в режиме «raw»
+  const Archive = await libarchive();
+  let out;
+  try { out = await Archive.write({ files: [{ file: new File([makeTar(files)], 'a.tar'), pathname: 'a.tar' }], outputFileName: 'a.' + outExt, compression, format }); }
+  catch (e) { throw new Error('Не удалось собрать архив (не хватило памяти?).', { cause: e }); }
+  if (!out || !out.size) throw new Error('Не удалось собрать архив.');
+  return { blob: new Blob([out], { type: MIME[target] || 'application/octet-stream' }), ext: outExt, note };
+}
+
+/** TAR (ustar; нелатинские и длинные имена — через заголовок PAX). Данные не копируются: собирается Blob из частей */
+function makeTar(files) {
+  const enc = new TextEncoder(), parts = [];
+  const oct = (n, len) => n.toString(8).padStart(len - 1, '0') + '\0';
+  const header = (name, size, type, mtime) => {
+    const h = new Uint8Array(512);
+    const put = (str, off, len) => h.set(enc.encode(str).subarray(0, len), off);
+    put(name, 0, 100); put(oct(0o644, 8), 100, 8); put(oct(0, 8), 108, 8); put(oct(0, 8), 116, 8);
+    put(oct(size, 12), 124, 12); put(oct(Math.floor(mtime / 1000), 12), 136, 12);
+    h.fill(32, 148, 156); h[156] = type.charCodeAt(0); put('ustar\0', 257, 6); put('00', 263, 2);
+    let sum = 0;
+    for (const b of h) sum += b;
+    put(sum.toString(8).padStart(6, '0') + '\0 ', 148, 8);
+    return h;
+  };
+  const pad = (n) => (n % 512 ? new Uint8Array(512 - (n % 512)) : null);
+  for (const { file, pathname } of files) {
+    const mtime = file.lastModified || Date.now();
+    const plain = /^[\x20-\x7e]*$/.test(pathname) && pathname.length <= 100;
+    if (!plain) { // запись PAX (UTF-8 по стандарту — так русские имена читаются везде, в том числе в Windows): «длина path=имя\n», длина считается вместе с собой
+      const rec = ` path=${pathname}\n`, L = enc.encode(rec).length;
+      let n = L + String(L).length;
+      if (String(n).length !== String(L).length) n++;
+      const data = enc.encode(n + rec);
+      parts.push(header('PaxHeader/' + String(parts.length), data.length, 'x', mtime), data);
+      const p = pad(data.length); if (p) parts.push(p);
+    }
+    const short = plain ? pathname : pathname.split('/').pop().replace(/[^\x20-\x7e]/g, '_').slice(-100);
+    parts.push(header(short, file.size, '0', mtime), file);
+    const p = pad(file.size); if (p) parts.push(p);
+  }
+  parts.push(new Uint8Array(1024));
+  return new Blob(parts, { type: 'application/x-tar' });
+}
+
 async function extractArchive(file, ext, budget = zipBudget(file.size, true)) {
   await loadLib('jszip');
   let zip;
@@ -4307,6 +6629,10 @@ async function extractArchive(file, ext, budget = zipBudget(file.size, true)) {
   };
   // TAR, GZ, TGZ распаковываются прямо в браузере
   if (['tar', 'gz', 'tgz'].includes(ext)) return extractTarGz(file, ext, budget);
+  if (LIBARCHIVE_EXT.includes(ext)) {
+    try { return await extractLibarchive(file, budget); }
+    catch (e) { if (!pcFeatures || /пароль|слишком|ловушка/i.test(e.message)) throw e; } // у владельца — запасной путь через сервер
+  }
   const data = ext === 'zip' ? file : (await serverPost(`/api/extract?from=${encodeURIComponent(ext)}`, file)).data;
   zip = await JSZip.loadAsync(data, { decodeFileName, budget });
   const out = [];
@@ -4360,7 +6686,7 @@ function warmLibraries() {
   const c = navigator.connection || {};
   if (c.saveData || /2g/.test(c.effectiveType || '') || c.type === 'cellular') return;
   const urls = ['pdfjs', 'pdfjsWorker', 'jszip', 'mammoth', 'xlsx', 'pdfmake', 'pdfmakeFonts', 'htmlToPdfmake', 'jspdf', 'pdflib', 'fontkit', 'turndown', 'marked']
-    .map((k) => CDN[k]).filter(Boolean);
+    .map((k) => CDN[k]).filter(Boolean).concat(PDFJS_WASM);
   if (typeof DOCX_FONTS !== 'undefined' && typeof docxFontUrl === 'function') {
     for (const f of Object.keys(DOCX_FONTS)) for (const st of Object.keys(DOCX_FONT_STYLES)) urls.push(docxFontUrl(f, st));
   }
@@ -4381,7 +6707,7 @@ window.addEventListener('load', () => setTimeout(() => (window.requestIdleCallba
 let kompasWarmed = false;
 const officeWarmed = new Set();
 function prefetchFor(item) {
-  if (!item || !item.cat || !item.target) return;
+  if (!item || !item.cat || !item.target || item.cat === 'archive') return;
   const e = canon(item.ext), t = item.target, libs = [];
   // результат начинает готовиться сразу (в фоне)
   setTimeout(() => speculate(item), 0);
@@ -4435,6 +6761,7 @@ async function identify(item) {
   }
   item.ext = ext;
   item.cat = catOf(ext);
+  if (item.cat === 'archive') item.outBase = item.outBase.replace(/\.tar$/i, ''); // «x.tar.gz» → папка и архив «x»
   item.targets = item.cat ? targetsFor(item.cat, ext) : [];
   // формат, выбранный в прошлый раз для такого типа файла
   const remembered = rememberedTarget(ext);
@@ -4470,7 +6797,9 @@ async function unpack(item) {
     const budget = item.budget || zipBudget(item.file.size, true); // один на все вложенные архивы
     const entries = await extractArchive(item.file, canon(item.ext), budget);
     if (!entries.length) throw new Error('Архив пуст.');
-    removeItem(item, true);
+    item.unpacked = entries.length;
+    item.status = 'idle';
+    refreshRow(item);
     const base = item.path ? `${item.path}/${item.outBase}` : item.outBase;
     await addFiles(entries, base, item.depth + 1, budget);
   } catch (e) {
@@ -4513,6 +6842,7 @@ function buildRow(item) {
     else if (l === 'img') openImageEditor(item);
     else if (l === 'media') openTrim(item);
     else if (l === 'share') shareResult(item.result);
+    else if (l === 'report') openReport(item);
     else openTools(l, item.file);
   };
   info.append(name, meta, links, progress);
@@ -4529,6 +6859,7 @@ function buildRow(item) {
   action.className = 'btn action';
   action.onclick = () => {
     if (item.result) return download(item.result);
+    if (item.cat === 'archive' && !item.unpacked) return unpack(item); // распаковка не удалась — ещё раз
     convUI.start([item]);
     convertItem(item);
   };
@@ -4568,8 +6899,8 @@ function refreshRow(item) {
   meta.className = 'meta';
   progress.hidden = item.status !== 'work';
   target.disabled = item.status === 'work' || !item.targets || !item.targets.length;
-  target.hidden = !!item.cat && (item.cat === 'archive' || !item.targets || !item.targets.length);
-  item.el.li.querySelector('.arrow').hidden = item.cat === 'archive';
+  target.hidden = !!item.cat && (!item.targets || !item.targets.length || (item.cat === 'archive' && !item.unpacked));
+  item.el.li.querySelector('.arrow').hidden = target.hidden;
   action.disabled = false;
   action.className = 'btn action';
   const size = formatSize(item.file.size);
@@ -4588,10 +6919,11 @@ function refreshRow(item) {
   if (open && item.cat === 'image' && item.ext) L.push(['img', item.editedImage ? '✂ Изменить фото (изменено)' : '✂ Обрезать, повернуть, сжать']);
   if (open && item.cat === 'media' && item.ext) L.push(['media', item.trim ? `✂ Обрезка ${fmtTime(item.trim.start)}–${item.trim.end ? fmtTime(item.trim.end) : 'конец'}` : '✂ Обрезать']);
   if (item.status === 'done' && canShareFiles()) L.push(['share', '📤 Поделиться']);
+  if (item.status === 'error' && typeof canReport === 'function' && canReport()) L.push(['report', 'Сообщить об ошибке']);
   const sig = L.map((x) => x.join(':')).join('|');
   if (item.el.links.dataset.sig !== sig) {
     item.el.links.dataset.sig = sig;
-    item.el.links.innerHTML = L.map(([k, t]) => `<button class="link-btn" data-l="${k}">${t.replace(/^[^\p{L}\p{N}#]+/u, '')}</button>`).join('');
+    item.el.links.innerHTML = L.map(([k, t]) => `<button class="link-btn" data-l="${k}">${t.replace(/^[^\p{L}\p{N}]+/u, '')}</button>`).join('');
   }
 
   if (item.ext === undefined) {
@@ -4607,7 +6939,6 @@ function refreshRow(item) {
     meta.classList.add('err');
     action.textContent = 'Ещё раз';
     action.disabled = item.cat === 'archive' ? false : !item.cat;
-    if (item.cat === 'archive') action.onclick = () => unpack(item);
   } else if (!item.cat) {
     meta.textContent = `${size} · формат не поддерживается`;
     meta.classList.add('err');
@@ -4627,8 +6958,8 @@ function refreshRow(item) {
     action.textContent = 'Скачать';
     action.classList.add('ok');
   } else {
-    meta.textContent = `${size} · ${kind}${detected}`;
-    action.textContent = 'Конвертировать';
+    meta.textContent = item.cat === 'archive' && item.unpacked ? `${size} · распакован · ${filesWord(item.unpacked)} · можно перепаковать` : `${size} · ${kind}${detected}`;
+    action.textContent = item.cat === 'archive' ? 'Перепаковать' : 'Конвертировать';
     action.classList.add('primary');
   }
 }
@@ -4665,7 +6996,7 @@ async function convertFileTo(file, target, onStatus = () => {}) {
 async function convertFileToRaw(file, target, onStatus = () => {}) {
   const item = { file, path: '', depth: 0, status: 'idle' };
   await identify(item);
-  if (!item.cat || item.cat === 'archive' || !item.targets.includes(target)) {
+  if (!item.cat || !item.targets.includes(target)) {
     throw new Error(`«${file.name}»: этот файл нельзя перевести в ${target.toUpperCase()}.`);
   }
   item.target = target;
@@ -4681,6 +7012,7 @@ async function convertFileToRaw(file, target, onStatus = () => {}) {
     case 'media': res = await convertMedia(file, item.ext, target, opts, onProgress, onStatus); break;
     case 'font': res = await convertFont(file, item.ext, target, opts, onStatus); break;
     case 'cad': res = await convertDrawing(item, opts, onStatus); break;
+    case 'archive': res = await repackArchive(file, item.ext, target, onStatus); break;
   }
   return res instanceof Blob ? res : res.blob;
 }
@@ -4688,6 +7020,7 @@ async function convertFileToRaw(file, target, onStatus = () => {}) {
 /** Сама конвертация одного файла из списка (без отображения) */
 async function runConversion(item, opts, onProgress, onStatus) {
   const { file, ext, target } = item;
+  if (item.cat === 'archive') return repackArchive(file, ext, target, onStatus);
   await guardZipFile(file);
   if (target === 'spdf') {
     const src = item.editedImage ? new File([item.editedImage], item.outBase + '.png', { type: 'image/png' }) : file;
@@ -4700,7 +7033,8 @@ async function runConversion(item, opts, onProgress, onStatus) {
   switch (item.cat) {
     case 'image':
       // фото, отредактированное в конвертере (обрезка, поворот, размер, фон), хранится как PNG
-      return item.editedImage
+      // GIF → видео: правка фото — один кадр, анимацию берём из исходного файла
+      return item.editedImage && !(target === 'mp4' || target === 'webm')
         ? convertImage(new File([item.editedImage], item.outBase + '.png', { type: 'image/png' }), 'png', target, opts, onProgress, onStatus)
         : convertImage(file, canon(ext), target, opts, onProgress, onStatus);
     case 'data':  return convertData(file, ext, target, opts);
@@ -4722,10 +7056,14 @@ let specQueue = Promise.resolve();
 function speculate(item) {
   if (TEST_MODE || !item || !item.cat || !item.target || item.status !== 'idle') return;
   if (!['doc', 'data', 'image', 'font'].includes(item.cat)) return;
-  if (['spdf', 'nobg', 'gost', 'frames'].includes(item.target)) return;
+  if (['spdf', 'gost', 'frames', 'framespng'].includes(item.target)) return;
   if (item.cat === 'image' && ['txt', 'docx', 'xlsx'].includes(item.target)) return;  // распознавание текста — тяжело
   if (item.editedImage || item.editedHtml || item.trim || item.maxKB || item.file.size > 30 * 1024 * 1024 || !item.file.size) return;
   if (item.cat === 'doc' && ['pdf', 'djvu'].includes(canon(item.ext)) && item.file.size > 5 * 1024 * 1024) return; // большие сканы
+  // PDF/DjVu/XPS → текстовые форматы может запустить распознавание сканов (~20 МБ и нагрузка) — только по кнопке
+  if (item.cat === 'doc' && ['pdf', 'djvu', 'xps'].includes(canon(item.ext)) && !['png', 'jpg', 'tiff', 'cbz', 'pdf'].includes(item.target)) return;
+  const net = navigator.connection || {};
+  if (net.saveData || /2g/.test(net.effectiveType || '') || net.type === 'cellular') return;
   const opts = { ...getOptions(), trim: null };
   const key = specKey(item, opts);
   if (item.spec && item.spec.key === key) return;
@@ -4741,10 +7079,10 @@ function speculate(item) {
 }
 
 async function convertItem(item) {
-  if (!item.cat || !item.target || item.status === 'work' || item.cat === 'archive') return;
+  if (!item.cat || !item.target || item.status === 'work' || (item.cat === 'archive' && !item.unpacked)) return;
   if (!item.file.size) { item.status = 'error'; item.error = 'Файл пустой (0 байт).'; refreshRow(item); updateToolbar(); return; }
   item.status = 'work';
-  item.workText = (item.target === 'webm' || item.target === 'mp4') ? 'Запись видео в реальном времени — не закрывайте вкладку…' : 'Конвертация…';
+  item.workText = !FAST_MEDIA && (item.target === 'webm' || item.target === 'mp4') ? 'Запись видео в реальном времени — не закрывайте вкладку…' : 'Конвертация…';
   refreshRow(item);
   setProgress(item, null);
   const onProgress = (p) => setProgress(item, p);
@@ -4756,7 +7094,8 @@ async function convertItem(item) {
   try {
     let res;
     // результат уже готовится (или готов) в фоне с теми же настройками — берём его, иначе считаем сейчас
-    const spec = item.spec && item.spec.started && item.spec.key === specKey(item, opts) ? item.spec.promise : null;
+    // при правках (перевод, текст, фото) фоновый результат устарел — он считался по исходному файлу
+    const spec = item.spec && item.spec.started && !item.editedHtml && !item.editedImage && item.spec.key === specKey(item, opts) ? item.spec.promise : null;
     item.spec = null;
     if (spec) {
       try { res = await spec; } catch { res = null; }
@@ -4793,6 +7132,7 @@ function download({ blob, name }) {
 
 function updateToolbar() {
   $('toolbar').hidden = items.length === 0;
+  $('toolbar').classList.toggle('one', items.length < 2); // для одного файла хватает кнопок в его строке
   const done = items.filter((i) => i.status === 'done');
   $('count').textContent = `Файлов: ${items.length}` + (done.length ? ` · готово: ${done.length}` : '');
   $('zipAll').disabled = done.length === 0;
@@ -4822,6 +7162,7 @@ $('bulkTarget').onchange = (e) => {
     i.target = t; i.el.target.value = t; i.status = 'idle'; i.result = null;
     rememberTarget(i.ext, t);
     refreshRow(i);
+    prefetchFor(i); // как при выборе формата в строке: библиотеки и фоновая подготовка
   }
   updateToolbar();
 };
@@ -4866,10 +7207,12 @@ $('quality').oninput = (e) => { $('qualityVal').textContent = e.target.value; };
 
 // Несколько файлов — параллельно (по числу ядер), а тяжёлые (видео, нейросети, распознавание,
 // КОМПАС, файлы больше 50 МБ) — по одному, чтобы не упереться в память
-const PARALLEL = IS_IOS ? 1 : Math.max(1, Math.min(3, Math.floor((navigator.hardwareConcurrency || 2) / 2)));
+const PARALLEL = IS_IOS ? 1 : IS_PHONE ? Math.min(2, Math.max(1, Math.floor((navigator.hardwareConcurrency || 2) / 2))) : Math.max(1, Math.min(3, Math.floor((navigator.hardwareConcurrency || 2) / 2)));
 const heavyItem = (it) => it.cat === 'media' || it.cat === 'cad' || it.file.size > 50 * 1048576
-  || ['nobg', 'spdf', 'gost'].includes(it.target) || (it.cat === 'image' && ['txt', 'docx', 'xlsx'].includes(it.target))
-  || (canon(it.ext) === 'pdf' && ['xlsx', 'docx'].includes(it.target));
+  || ['spdf', 'gost'].includes(it.target) || (it.cat === 'image' && ['txt', 'docx', 'xlsx'].includes(it.target))
+  || (canon(it.ext) === 'pdf' && ['xlsx', 'docx'].includes(it.target))
+  // большая книга Excel → PDF сама верстается в нескольких потоках — вместе с другими не запускаем
+  || (['xlsx', 'xlsm', 'xltx', 'xltm'].includes(canon(it.ext)) && it.target === 'pdf' && it.file.size > 1048576);
 /* ====================== Окно конвертации ======================
  * Отдельное окно с анимацией «файл → файл»: текущий файл, этап, общий ход, время, список файлов.
  * «Свернуть» — работа продолжается в списке; в конце — «Скачать» (или ZIP для нескольких файлов).
@@ -4940,7 +7283,7 @@ var convUI = (() => {
       const ok = its.filter((i) => i.status === 'done');
       const size = ok.reduce((a, i) => a + (i.result ? i.result.blob.size : 0), 0);
       $('convTitle').textContent = errs === total ? 'Не получилось' : errs ? 'Готово, но не всё' : 'Готово!';
-      $('convName').textContent = total === 1 ? (ok[0] ? ok[0].result.name : its[0].file.name) : `${done} ${done === 1 ? 'файл' : done < 5 && done > 0 ? 'файла' : 'файлов'} · ${formatSize(size)}`;
+      $('convName').textContent = total === 1 ? (ok[0] ? ok[0].result.name : its[0].file.name) : `${filesWord(done)} · ${formatSize(size)}`;
       const warn = ok.length === 1 && ok[0].result.warn ? ok[0].result.warn : '';
       $('convStatus').textContent = errs === total && total === 1 ? its[0].error : errs ? `Ошибок: ${errs} — подробности в списке` : (warn || (total === 1 ? formatSize(size) : 'Все файлы сконвертированы'));
     }
@@ -5013,7 +7356,6 @@ $('zipAll').onclick = async () => {
 /* ================= Приложение (PWA) и другие устройства ================= */
 
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
-const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const isAndroid = /Android/i.test(navigator.userAgent);
 const onThisPC = ['localhost', '127.0.0.1', 'bullconvert.localhost'].includes(location.hostname);
 
@@ -5058,7 +7400,7 @@ const IOS_SHARE_ICON = `<svg class="ios-share" viewBox="0 0 24 24" aria-label="�
   <path d="M12 3v11.5M8.25 6.75 12 3l3.75 3.75"/></svg>`;
 
 function installHelpHtml() {
-  if (isIOS) {
+  if (IS_IOS) {
     return `<ol class="steps"><li>Откройте эту страницу в <b>Safari</b>.</li>
       <li>Нажмите <b>«Поделиться»</b> ${IOS_SHARE_ICON} внизу экрана.</li>
       <li>Выберите <b>На экран «Домой»</b> → <b>Добавить</b>.</li></ol>
@@ -5170,10 +7512,10 @@ async function prepareOffline() {
   // просим браузер не удалять скачанные модули при нехватке места
   try { if (navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch { /* не поддерживается */ }
   try {
-    const names = Object.keys(CDN).filter((k) => k !== 'pdfjsWorker');
+    const names = Object.keys(CDN).filter((k) => !/^pdfjs(Worker|Old)/.test(k));
     for (let i = 0; i < names.length; i++) {
       out.textContent = `Скачиваю модули: ${i + 1} из ${names.length}…`;
-      try { if (names[i] === 'pdfjs') await getPdfJs(); else await loadLib(names[i]); } catch { /* модуль не критичен */ }
+      try { if (names[i] === 'pdfjs') { await getPdfJs(); await Promise.all(PDFJS_WASM.map((u) => fetch(u))); } else await loadLib(names[i]); } catch { /* модуль не критичен */ }
     }
     // шрифты для точного PDF из Word (как Times New Roman, Arial, Calibri, Courier)
     if (typeof docxFontUrl === 'function') {

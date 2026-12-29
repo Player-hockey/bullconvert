@@ -2,32 +2,10 @@
 
 /* =====================================================================
    BullConvert — дополнительные функции:
-   редактор фото (обрезка, поворот, размер, сжатие до N КБ, удаление фона),
+   редактор фото (обрезка, поворот, размер, сжатие до N КБ),
    обрезка аудио/видео, «Поделиться», история конвертаций, упаковка в ZIP.
    Использует функции app.js: loadImage, imageSource, canvasToBlob, download …
    ===================================================================== */
-
-/* -------------------------- Удаление фона с фото -------------------------- */
-
-const BG_LIB = 'vendor/npm/@imgly/background-removal@1.5.8/_esm.mjs';
-let bgModule = null;
-
-async function removeBackground(blob, onStatus = () => {}, onProgress = () => {}) {
-  if (!bgModule) {
-    onStatus('Загрузка нейросети для удаления фона (один раз, ≈40 МБ)…');
-    try { bgModule = await import(new URL(BG_LIB, location.href).href); }
-    catch { throw new Error('Не удалось загрузить модуль удаления фона. Обновите страницу.'); }
-  }
-  return bgModule.removeBackground(blob, {
-    model: 'isnet_quint8',
-    publicPath: new URL('vendor/imgly/', location.href).href,
-    output: { format: 'image/png' },
-    progress: (key, cur, total) => {
-      if (key.startsWith('fetch')) { onStatus(`Загрузка нейросети: ${Math.round(cur / total * 100)}%`); onProgress(cur / total * 0.7); }
-      else { onStatus('Удаляю фон…'); onProgress(0.7 + (cur / total) * 0.3); }
-    },
-  });
-}
 
 /* ------------------------------ Редактор фото ------------------------------ */
 
@@ -38,14 +16,17 @@ async function openImageEditor(item) {
   $('imgTitle').textContent = item.file.name;
   $('imgInfo').textContent = 'Загрузка…';
   dlg.showModal();
+  const token = dlg._token = {}; // пока грузилось, окно могли закрыть и открыть другой файл
+  IE.item = null; // до загрузки «Сохранить» не должна менять прошлый файл
   try {
     const src = item.editedImage ? item.editedImage : await imageSource(item.file, canon(item.ext));
     const { img, url } = await loadImage(src);
+    if (dlg._token !== token || !dlg.open) { URL.revokeObjectURL(url); return; }
     Object.assign(IE, { item, img, url, rot: 0, flip: false, crop: null });
     $('imgW').value = '';
     $('imgKB').value = item.maxKB || '';
     drawImageEditor();
-  } catch (e) { $('imgInfo').textContent = e.message; }
+  } catch (e) { if (dlg._token === token) $('imgInfo').textContent = e.message; }
 }
 
 /** Холст с поворотом/отражением (без обрезки) — в полном разрешении */
@@ -91,7 +72,7 @@ function updateImgInfo() {
   let w = Math.round(f.width * r.w), h = Math.round(f.height * r.h);
   const tw = parseInt($('imgW').value, 10);
   if (tw > 0 && tw < w) { h = Math.round(h * tw / w); w = tw; }
-  $('imgInfo').textContent = `Итог: ${w} × ${h} px${IE.bgRemoved ? ' · фон удалён' : ''}`;
+  $('imgInfo').textContent = `Итог: ${w} × ${h} px`;
 }
 
 // выделение области обрезки мышью или пальцем
@@ -135,20 +116,6 @@ function ieResult() {
   ctx.drawImage(f, sx, sy, sw, sh, 0, 0, w, h);
   return c;
 }
-
-$('imgBg').onclick = async () => {
-  const btn = $('imgBg');
-  btn.disabled = true;
-  try {
-    const blob = await removeBackground(await canvasToBlob(ieResult(), 'image/png'), (s) => { $('imgInfo').textContent = s; });
-    URL.revokeObjectURL(IE.url);
-    const { img, url } = await loadImage(blob);
-    Object.assign(IE, { img, url, rot: 0, flip: false, crop: null, bgRemoved: true });
-    $('imgW').value = '';
-    drawImageEditor();
-  } catch (e) { $('imgInfo').textContent = e.message; }
-  finally { btn.disabled = false; }
-};
 
 /**
  * Фото документа → «скан»: оцениваем освещённость бумаги (светлый фон с размытием),
@@ -233,6 +200,7 @@ $('imgLight').onclick = () => applyScanFilter('color');
 
 $('imgSave').onclick = async () => {
   const item = IE.item;
+  if (!item) return;
   item.editedImage = await canvasToBlob(ieResult(), 'image/png');
   const kb = parseInt($('imgKB').value, 10);
   item.maxKB = kb > 0 ? kb : null;
@@ -243,6 +211,7 @@ $('imgSave').onclick = async () => {
 
 $('imgReset').onclick = () => {
   const item = IE.item;
+  if (!item) return;
   delete item.editedImage;
   item.maxKB = null;
   item.status = 'idle'; item.result = null;
@@ -513,7 +482,9 @@ async function translateItem(item) {
 // редакция Политики: при её изменении согласие запрашивается заново
 const CONSENT_VERSION = '2026-11-29.6'; // ред. 6: ссылки на статьи 152-ФЗ, согласие на трансграничную передачу (ст. 12)
 const CONSENT_DOC = 'редакция 4 от 29 ноября 2026 г.';
+let consentMem = false; // согласие в памяти: если браузер запрещает сайтам хранить данные
 function hasConsent() {
+  if (consentMem) return true;
   try { const c = JSON.parse(localStorage.getItem('bcConsent') || 'null'); return !!c && c.v === CONSENT_VERSION; } catch { return false; }
 }
 (() => {
@@ -527,6 +498,7 @@ function hasConsent() {
   // браузер всё же закрыл окно (Esc, жест «назад») — открываем снова, пока нет согласия
   dlg.addEventListener('close', () => { if (!hasConsent()) setTimeout(() => { if (!dlg.open) dlg.showModal(); }, 0); });
   yes.onclick = () => {
+    consentMem = true;
     // отметка о согласии: показывается на странице consent.html («Ваше согласие»)
     const id = (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2)).toUpperCase();
     const text = '«Я ознакомлен(а) с Политикой конфиденциальности»; «Я даю согласие на обработку персональных данных на условиях Согласия»';

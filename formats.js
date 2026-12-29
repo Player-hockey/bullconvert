@@ -40,7 +40,8 @@ async function htmlToOdt(html) {
     const runs = [...b.runs];
     while (runs.length && runs[runs.length - 1].br) runs.pop();
     const body = spans(runs);
-    let st = b.style ? 'Heading_20_' + b.style.slice(-1) : pStyle(b);
+    const hAl = b.style && { center: 'C', right: 'R', justify: 'J' }[b.align];
+    let st = b.style ? (hAl ? 'H' + hAl : 'Heading_20_') + b.style.slice(-1) : pStyle(b);
     if (pageBreakNext) { st = 'Break'; pageBreakNext = false; }
     if (b.style) return `<text:h text:style-name="${st}" text:outline-level="${b.style.slice(-1)}">${body}</text:h>`;
     return `<text:p text:style-name="${st}">${body}</text:p>`;
@@ -91,6 +92,7 @@ async function htmlToOdt(html) {
     (r.va === 'superscript' ? ' style:text-position="super 58%"' : r.va === 'subscript' ? ' style:text-position="sub 58%"' : '') +
     (r.mono ? ' style:font-name="Courier New"' : '') + '/></style:style>').join('');
   const pAuto = [];
+  for (const [al, fo] of [['C', 'center'], ['R', 'end'], ['J', 'justify']]) for (let n = 1; n <= 3; n++) pAuto.push(`<style:style style:name="H${al}${n}" style:family="paragraph" style:parent-style-name="Heading_20_${n}"><style:paragraph-properties fo:text-align="${fo}"/></style:style>`);
   for (const al of ['', 'C', 'R', 'J']) for (let i = 0; i <= 6; i++) {
     if (!al && !i) continue;
     const fo = { C: 'center', R: 'end', J: 'justify' }[al];
@@ -256,6 +258,23 @@ async function convertSubtitles(file, target) {
   if (target === 'vtt') {
     return new Blob(['WEBVTT\n\n' + cues.map((c) => `${fmtSubTime(c.start, '.')} --> ${fmtSubTime(c.end, '.')}\n${c.text.trim()}\n`).join('\n')], { type: 'text/vtt;charset=utf-8' });
   }
+  const plain = (c) => stripSubTags(c.text).trim();
+  if (target === 'sbv') { // субтитры YouTube: 0:00:01.000,0:00:03.000
+    const t = (x) => fmtSubTime(x, '.').replace(/^0(\d):/, '$1:');
+    return new Blob([cues.map((c) => `${t(c.start)},${t(c.end)}\n${plain(c)}\n`).join('\n')], { type: 'text/plain;charset=utf-8' });
+  }
+  if (target === 'lrc') { // тексты песен: [мм:сс.сс] строка
+    const t = (x) => { const cs = Math.round(x * 100); return `${String(Math.floor(cs / 6000)).padStart(2, '0')}:${(cs % 6000 / 100).toFixed(2).padStart(5, '0')}`; };
+    return new Blob([cues.map((c) => `[${t(c.start)}]${plain(c).replace(/\n/g, ' ')}`).join('\n') + '\n'], { type: 'text/plain;charset=utf-8' });
+  }
+  if (target === 'ass') { // Advanced SubStation Alpha: стиль по умолчанию, время с сотыми
+    const t = (x) => { const cs = Math.round(x * 100); return `${Math.floor(cs / 360000)}:${String(Math.floor(cs / 6000) % 60).padStart(2, '0')}:${String(Math.floor(cs / 100) % 60).padStart(2, '0')}.${String(cs % 100).padStart(2, '0')}`; };
+    const head = '[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\nWrapStyle: 0\n\n[V4+ Styles]\n'
+      + 'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n'
+      + 'Style: Default,Arial,64,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,3,1,2,60,60,50,204\n\n[Events]\n'
+      + 'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n';
+    return new Blob(['\uFEFF' + head + cues.map((c) => `Dialogue: 0,${t(c.start)},${t(c.end)},Default,,0,0,0,,${plain(c).replace(/\n/g, '\\N')}`).join('\n') + '\n'], { type: 'text/plain;charset=utf-8' });
+  }
   return null;
 }
 
@@ -301,7 +320,7 @@ function parseMime(raw) {
   const ct = headers['content-type'] || 'text/plain';
   const param = (h, name) => { const m = String(h || '').match(new RegExp(`${name}\\*?=(?:"([^"]*)"|([^;\\s]*))`, 'i')); return m ? (m[1] ?? m[2]) : ''; };
   const part = { headers, type: ct.split(';')[0].trim().toLowerCase(), charset: param(ct, 'charset') || 'utf-8', parts: [],
-    name: decodeWords(param(headers['content-disposition'], 'filename') || param(ct, 'name')), cid: (headers['content-id'] || '').replace(/[<>]/g, ''),
+    name: rfc2231(decodeWords(param(headers['content-disposition'], 'filename') || param(ct, 'name'))), cid: (headers['content-id'] || '').replace(/[<>]/g, ''),
     attachment: /^attachment/i.test(headers['content-disposition'] || '') };
   if (part.type.startsWith('multipart/')) {
     const b = param(ct, 'boundary');
@@ -355,9 +374,23 @@ async function emlToHtml(file) {
     `<p>&nbsp;</p>${body}`;
 }
 
+/** filename*=UTF-8''%D0%9E… (RFC 2231) → обычное имя */
+function rfc2231(v) {
+  const m = /^([\w-]*)'[^']*'(.*%[0-9a-f]{2}.*)$/i.exec(v || '');
+  if (!m) return v;
+  try {
+    const bytes = [];
+    m[2].replace(/%([0-9a-f]{2})|./gi, (s, h) => { if (h) bytes.push(parseInt(h, 16)); else bytes.push(...new TextEncoder().encode(s)); return s; });
+    return new TextDecoder(m[1] || 'utf-8').decode(new Uint8Array(bytes));
+  } catch { return v; }
+}
+
 /** Вложения письма отдельными файлами (ZIP) */
 async function emlAttachments(file) {
-  const raw = new TextDecoder('latin1').decode(new Uint8Array(await file.arrayBuffer()));
+  // каждый байт → символ (TextDecoder('latin1') на деле windows-1252 и портит байты 80–9F)
+  const src = new Uint8Array(await file.arrayBuffer());
+  let raw = '';
+  for (let i = 0; i < src.length; i += 32768) raw += String.fromCharCode.apply(null, src.subarray(i, i + 32768));
   const all = [];
   (function flat(p) { if (p.parts.length) p.parts.forEach(flat); else all.push(p); })(parseMime(raw));
   const files = all.filter((p) => p.bytes && (p.attachment || (p.name && !p.type.startsWith('text/'))));
@@ -433,12 +466,52 @@ async function odpToHtml(file) {
 /* ---------------------------- Таблицы: ODS / XLS ---------------------------- */
 
 /** Таблица Excel/OpenDocument → другая таблица целиком (формулы, объединения, листы сохраняются) */
+/** DBF: имена полей — только латиница, до 10 знаков; русские заголовки пишем транслитом */
+function dbfHeaders(wb) {
+  const T = 'a b v g d e zh z i y k l m n o p r s t u f h ts ch sh sch  y  e yu ya'.split(' ');
+  const tr = (s) => String(s).toLowerCase().replace(/ё/g, 'e').replace(/[а-я]/g, (ch) => T[ch.charCodeAt(0) - 1072] || '')
+    .replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '').toUpperCase().slice(0, 10);
+  const ws = wb.Sheets[wb.SheetNames[0]];
+  if (!ws || !ws['!ref']) return;
+  const r = XLSX.utils.decode_range(ws['!ref']), used = new Set();
+  for (let c = r.s.c; c <= r.e.c; c++) {
+    const cell = ws[XLSX.utils.encode_cell({ r: r.s.r, c })];
+    if (!cell || typeof cell.v !== 'string' || /^[\x20-\x7e]*$/.test(cell.v)) continue;
+    let n = tr(cell.v) || `F${c + 1}`, k = n, i = 1;
+    while (used.has(k)) k = n.slice(0, 8) + '_' + i++;
+    used.add(k); cell.v = k; cell.t = 's'; delete cell.w; delete cell.h; delete cell.r;
+  }
+}
+
+// SYLK и DIF — текстовые таблицы; Excel пишет и читает их в кодировке Windows (у нас — 1251)
+const TEXT_SHEETS = ['slk', 'sylk', 'dif'];
+async function readSheetBook(file, ext, opts) {
+  // DIF SheetJS читает правильно только как 'binary' (иначе перекодирует русские буквы ещё раз)
+  if (TEXT_SHEETS.includes(ext)) return XLSX.read(await readText(file), { ...opts, type: ext === 'dif' ? 'binary' : 'string' });
+  return XLSX.read(new Uint8Array(await file.arrayBuffer()), { ...opts, type: 'array' });
+}
+let cp1251Map = null;
+function writeSheetBook(wb, bookType, extra = {}) {
+  if (bookType !== 'sylk' && bookType !== 'dif') return XLSX.write(wb, { compression: true, ...extra, type: 'array', bookType }); // без сжатия файл втрое больше, а времени это не бережёт
+  if (!cp1251Map) {
+    cp1251Map = new Map();
+    const dec = new TextDecoder('windows-1251');
+    for (let b = 128; b < 256; b++) cp1251Map.set(dec.decode(new Uint8Array([b])), b);
+  }
+  const s = XLSX.write(wb, { type: 'string', bookType });
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); out[i] = c < 128 ? c : cp1251Map.get(s[i]) || 63; }
+  return out;
+}
+
 async function spreadsheetToSpreadsheet(file, target) {
   await loadLib('xlsx');
-  const wb = XLSX.read(new Uint8Array(await file.arrayBuffer()), { type: 'array', cellFormula: true, cellStyles: true, cellDates: true });
-  const bookType = { xlsx: 'xlsx', ods: 'ods', xls: 'biff8' }[target];
-  const types = { xlsx: MIME.xlsx, ods: 'application/vnd.oasis.opendocument.spreadsheet', xls: 'application/vnd.ms-excel' };
-  return new Blob([XLSX.write(wb, { type: 'array', bookType, compression: true })], { type: types[target] });
+  const wb = await readSheetBook(file, extOf(file.name), { cellFormula: true, cellStyles: true, cellDates: true });
+  const bookType = { xlsx: 'xlsx', ods: 'ods', xls: 'biff8', xlsb: 'xlsb', fods: 'fods', dbf: 'dbf', slk: 'sylk', dif: 'dif' }[target];
+  const types = { xlsx: MIME.xlsx, ods: 'application/vnd.oasis.opendocument.spreadsheet', xls: 'application/vnd.ms-excel', xlsb: MIME.xlsb, fods: MIME.fods, dbf: MIME.dbf, slk: MIME.slk, dif: MIME.dif };
+  // DBF — один лист и кириллица в Windows-1251 (так её ждут 1С и старые программы)
+  if (target === 'dbf') dbfHeaders(wb);
+  return new Blob([writeSheetBook(wb, bookType, { compression: true, codepage: 1251 })], { type: types[target] });
 }
 
 /* ---------------------------- Быстрый PDF для больших текстов и таблиц ---------------------------- */
@@ -460,8 +533,19 @@ async function fastPdf(landscape = false) {
   return pdf;
 }
 
+/** Без арабского и иврита их обработка в jsPDF только тратит время (до четверти): отключаем для этого документа */
+function dropRtl(pdf, text) {
+  if (/[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/.test(text)) return;
+  const topics = pdf.internal.events.getTopics();
+  for (const name of ['preProcessText', 'postProcessText']) for (const id in topics[name] || {}) {
+    const fn = topics[name][id][0];
+    if (fn === pdf.processArabic || /doBidiReorder/.test(String(fn))) pdf.internal.events.unsubscribe(id);
+  }
+}
+
 async function textToPdfFast(text, title, onStatus = () => {}) {
   const pdf = await fastPdf();
+  dropRtl(pdf, text);
   pdf.setProperties({ title });
   const size = 10.5, lh = 1.35, M = 50, W = pdf.internal.pageSize.getWidth(), H = pdf.internal.pageSize.getHeight();
   pdf.setFontSize(size);
@@ -471,7 +555,7 @@ async function textToPdfFast(text, title, onStatus = () => {}) {
   const lines = [];
   // переносим кусками, чтобы страница не «замирала»
   for (let i = 0; i < src.length; i += 2000) {
-    lines.push(...pdf.splitTextToSize(src.slice(i, i + 2000).join('\n'), W - 2 * M));
+    for (const l of pdf.splitTextToSize(src.slice(i, i + 2000).join('\n'), W - 2 * M)) lines.push(l); // без «...»: у Safari предел числа аргументов
     onStatus(`Разбивка текста: ${Math.min(i + 2000, src.length)} из ${src.length} строк…`);
     await tick();
   }

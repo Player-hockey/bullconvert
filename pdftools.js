@@ -95,6 +95,8 @@ async function zipBlobs(files) {
 
 /* ============================ Окно инструментов ============================ */
 
+/** закрыть документ pdf.js вкладки (иначе он остаётся в памяти до перезагрузки) */
+const dropDoc = (st) => { try { if (st && st.doc) st.doc.destroy(); } catch { /* уже закрыт */ } };
 const T = { tab: 'merge', merge: [], pages: null, edit: null, redact: null, compress: null, stamp: null, protect: null, collage: [], form: null, compare: { a: null, b: null } };
 
 function openTools(tab = 'merge', file = null) {
@@ -151,6 +153,7 @@ async function loadToolFile(tab, file) {
       return;
     }
     toolMsg('Открываю PDF…');
+    dropDoc(T[tab]); T[tab] = null;
     const doc = await openPdfJs(bytes);
     const st = { name: file.name, base: baseOf(file.name), bytes, doc, total: doc.numPages };
     if (tab === 'pages') {
@@ -321,7 +324,7 @@ function renderPages() {
         toolMsg(`Извлечено ${sel.length} стр.`, 'ok');
         return;
       }
-      case 'close': T.pages = null; break;
+      case 'close': dropDoc(T.pages); T.pages = null; break;
     }
     renderPages();
   });
@@ -474,7 +477,7 @@ function renderViewerTab(kind) {
   }
   $('pvPrev').onclick = () => { if (st.pageNum > 1) { st.pageNum--; renderViewerTab(kind); } };
   $('pvNext').onclick = () => { if (st.pageNum < st.total) { st.pageNum++; renderViewerTab(kind); } };
-  $('pvClose').onclick = () => { T[kind] = null; renderViewerTab(kind); };
+  $('pvClose').onclick = () => { dropDoc(T[kind]); T[kind] = null; renderViewerTab(kind); };
   $('pvSave').onclick = () => (kind === 'edit' ? saveEdits(st) : applyRedaction(st));
   drawViewerPage(kind, st);
 }
@@ -808,6 +811,165 @@ function renderCompress() {
   $('cGo').onclick = () => compressPdf(T.compress, document.querySelector('input[name=cLevel]:checked').value);
 }
 
+/**
+ * Где и каким размером стоит каждая картинка: разбор потоков содержимого страниц (q/Q/cm/Do), с вложенными формами.
+ * → Map(«номер объекта» → { w, h } в пунктах, наибольший из всех мест)
+ */
+function pdfImagePlacement(L, pdf) {
+  const { PDFName, PDFDict, PDFArray, PDFRawStream, PDFRef, decodePDFRawStream } = L;
+  const N = (n) => PDFName.of(n);
+  const out = new Map();
+  const mul = (m, n) => [m[0] * n[0] + m[1] * n[2], m[0] * n[1] + m[1] * n[3], m[2] * n[0] + m[3] * n[2], m[2] * n[1] + m[3] * n[3], m[4] * n[0] + m[5] * n[2] + n[4], m[4] * n[1] + m[5] * n[3] + n[5]];
+  // распаковка не больше 50 МБ на поток («бомба» Flate не роняет вкладку); других фильтров у потоков страниц почти не бывает
+  const bytesOf = (s) => {
+    try {
+      if (!(s instanceof PDFRawStream)) return s && s.getContents ? s.getContents() : null;
+      const f = s.dict.lookup(N('Filter'));
+      if (!f) return s.contents;
+      if (f === N('FlateDecode') || (f instanceof PDFArray && f.size() === 1 && f.get(0) === N('FlateDecode'))) return inflateLimited(s.contents, 50e6);
+      return s.contents.length < 5e6 ? decodePDFRawStream(s).decode() : null;
+    } catch { return null; }
+  };
+  let budget = 3e6; // общий запас слов на документ: формы, вызывающие сами себя тысячи раз, не подвешивают страницу
+  const formCache = new Map(), open = new Set();
+  const walk = (data, res, ctm0, depth) => {
+    if (!data || depth > 4 || budget <= 0) return;
+    const xo = res && res.lookup(N('XObject'));
+    const s = new TextDecoder('latin1').decode(data);
+    let ctm = ctm0;
+    const stack = [], nums = [];
+    let name = null, i = 0;
+    const n = s.length;
+    while (i < n) {
+      const ch = s[i];
+      if (ch <= ' ') { i++; continue; }
+      if (ch === '%') { while (i < n && s[i] !== '\n' && s[i] !== '\r') i++; continue; }
+      if (ch === '(') { let d = 0; for (; i < n; i++) { if (s[i] === '\\') { i++; continue; } if (s[i] === '(') d++; else if (s[i] === ')' && --d === 0) { i++; break; } } nums.length = 0; continue; }
+      if (ch === '<' && s[i + 1] !== '<') { i = s.indexOf('>', i) + 1 || n; nums.length = 0; continue; }
+      if (ch === '<' || ch === '>' || ch === '[' || ch === ']' || ch === '{' || ch === '}') { i += ch === '<' || ch === '>' ? 2 : 1; continue; }
+      if (ch === '/') { let j = i + 1; while (j < n && !/[\s/\[\]()<>{}%]/.test(s[j])) j++; name = s.slice(i + 1, j); i = j; continue; }
+      let j = i; while (j < n && !/[\s/\[\]()<>{}%]/.test(s[j])) j++;
+      const tok = s.slice(i, j); i = j;
+      if (--budget <= 0) return;
+      const v = +tok;
+      if (tok !== '' && Number.isFinite(v)) { nums.push(v); if (nums.length > 6) nums.shift(); continue; }
+      if (tok === 'q') stack.push(ctm);
+      else if (tok === 'Q') ctm = stack.pop() || ctm;
+      else if (tok === 'cm' && nums.length === 6) ctm = mul(nums.slice(), ctm);
+      else if (tok === 'BI') { const d = s.indexOf('ID', i); if (d < 0) break; const e = s.indexOf('EI', d + 2); i = e < 0 ? n : e + 2; }
+      else if (tok === 'Do' && name && xo instanceof PDFDict) {
+        const ref = xo.get(N(name)), obj = ref instanceof PDFRef ? pdf.context.lookup(ref) : null;
+        const st = obj && obj.dict && obj.dict.get(N('Subtype'));
+        if (st === N('Image')) {
+          const w = Math.hypot(ctm[0], ctm[1]), h = Math.hypot(ctm[2], ctm[3]), k = ref.toString(), o = out.get(k);
+          if (!o || w * h > o.w * o.h) out.set(k, { w, h });
+        } else if (st === N('Form')) {
+          const key = ref.toString();
+          if (open.has(key)) { nums.length = 0; continue; } // форма внутри самой себя
+          const m = obj.dict.lookup(N('Matrix'));
+          const mm = m instanceof PDFArray && m.size() === 6 ? m.asArray().map((x) => (x.asNumber ? x.asNumber() : 0)) : [1, 0, 0, 1, 0, 0];
+          if (!formCache.has(key)) formCache.set(key, bytesOf(obj));
+          open.add(key);
+          walk(formCache.get(key), obj.dict.lookup(N('Resources')) || res, mul(mm, ctm), depth + 1);
+          open.delete(key);
+        }
+      }
+      nums.length = 0;
+    }
+  };
+  for (const page of pdf.getPages()) {
+    try {
+      const c = page.node.Contents();
+      const parts = c instanceof PDFArray ? c.asArray().map((r) => pdf.context.lookup(r)) : [c];
+      const chunks = parts.map(bytesOf).filter(Boolean);
+      const all = new Uint8Array(chunks.reduce((a, b) => a + b.length + 1, 0));
+      let o = 0; for (const b of chunks) { all.set(b, o); o += b.length; all[o++] = 10; }
+      walk(all, page.node.Resources(), [1, 0, 0, 1, 0, 0], 0);
+    } catch (e) { console.warn('Разбор страницы для сжатия:', e); }
+  }
+  return out;
+}
+
+/** Распаковка Flate не больше max байт: дальше не читаем (лишнее за пределом картинки не нужно) */
+function inflateLimited(data, max) {
+  const inf = new pako.Inflate(), parts = [];
+  let got = 0;
+  const STOP = {};
+  inf.onData = (c) => { const take = Math.min(c.length, max - got); if (take > 0) { parts.push(take < c.length ? c.slice(0, take) : c.slice()); got += take; } if (got >= max) throw STOP; };
+  inf.onEnd = () => {};
+  try { inf.push(data, true); } catch (e) { if (e !== STOP) throw e; }
+  if (!got && inf.err) throw new Error(inf.msg || 'Flate');
+  const out = new Uint8Array(got);
+  let o = 0; for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+}
+
+/** Пиксели картинки без потерь (FlateDecode, 8 бит, RGB/серая) → ImageData; null — формат не берём */
+function pdfFlateImage(L, obj, comps) {
+  const { PDFName, PDFDict, PDFNumber } = L;
+  const N = (n) => PDFName.of(n);
+  const W = obj.dict.lookup(N('Width')), H = obj.dict.lookup(N('Height'));
+  const w = W instanceof PDFNumber ? W.asNumber() : 0, h = H instanceof PDFNumber ? H.asNumber() : 0;
+  if (!Number.isInteger(w) || !Number.isInteger(h) || w <= 0 || h <= 0 || w * h > (IS_IOS || IS_PHONE ? 16e6 : 40e6)) return null;
+  const dp = obj.dict.lookup(N('DecodeParms'));
+  const num = (d, k, def) => { const v = d instanceof PDFDict ? d.lookup(N(k)) : null; return v instanceof PDFNumber ? v.asNumber() : def; };
+  const pred = num(dp, 'Predictor', 1);
+  if (pred !== 1 && pred < 10) return null; // TIFF-предсказатель встречается редко
+  let raw;
+  try { raw = inflateLimited(obj.contents, (w * comps + 1) * h + 64); } catch { return null; }
+  const row = w * comps, px = new Uint8Array(w * h * comps);
+  if (pred >= 10) {
+    // PNG-фильтры по строкам (байт типа фильтра в начале строки)
+    if (raw.length < (row + 1) * h) return null;
+    let prev = new Uint8Array(row);
+    for (let y = 0; y < h; y++) {
+      const t = raw[y * (row + 1)], src = raw.subarray(y * (row + 1) + 1, (y + 1) * (row + 1)), cur = px.subarray(y * row, (y + 1) * row);
+      for (let x = 0; x < row; x++) {
+        const a = x >= comps ? cur[x - comps] : 0, b = prev[x], c = x >= comps ? prev[x - comps] : 0;
+        let v = src[x];
+        if (t === 1) v += a; else if (t === 2) v += b; else if (t === 3) v += (a + b) >> 1;
+        else if (t === 4) { const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c); v += pa <= pb && pa <= pc ? a : pb <= pc ? b : c; }
+        cur[x] = v;
+      }
+      prev = cur;
+    }
+  } else { if (raw.length < row * h) return null; px.set(raw.subarray(0, row * h)); }
+  const id = new ImageData(w, h), d = id.data;
+  for (let p = 0, q = 0; p < w * h; p++, q += 4) {
+    if (comps === 1) d[q] = d[q + 1] = d[q + 2] = px[p];
+    else { d[q] = px[p * 3]; d[q + 1] = px[p * 3 + 1]; d[q + 2] = px[p * 3 + 2]; }
+    d[q + 3] = 255;
+  }
+  return id;
+}
+
+/** Похоже на фото (много разных цветов) — тогда JPEG; схемы и снимки экрана — без потерь */
+function looksLikePhoto(id) {
+  const d = id.data, seen = new Set(), step = Math.max(1, Math.floor(d.length / 4 / 20000));
+  for (let p = 0; p < d.length / 4; p += step) { const q = p * 4; seen.add(((d[q] >> 2) << 12) | ((d[q + 1] >> 2) << 6) | (d[q + 2] >> 2)); if (seen.size > 3000) return true; }
+  return false;
+}
+
+/** Страница почти только из чёрного и белого (текст, чертёж) → 1 бит на точку; иначе null */
+function bilevelBits(c) {
+  const g = c.getContext('2d'), { width: w, height: h } = c, d = g.getImageData(0, 0, w, h).data;
+  let mid = 0, color = 0;
+  const step = 7;
+  for (let q = 0; q < d.length; q += 4 * step) {
+    const r = d[q], gg = d[q + 1], b = d[q + 2], y = (r * 299 + gg * 587 + b * 114) / 1000;
+    if (Math.max(r, gg, b) - Math.min(r, gg, b) > 40) color++;
+    if (y > 70 && y < 190) mid++;
+  }
+  const n = d.length / 4 / step;
+  if (color > n * 0.01 || mid > n * 0.04) return null;
+  const row = Math.ceil(w / 8), bits = new Uint8Array(row * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const q = (y * w + x) * 4;
+    if ((d[q] * 299 + d[q + 1] * 587 + d[q + 2] * 114) / 1000 >= 140) bits[y * row + (x >> 3)] |= 0x80 >> (x & 7); // 1 — белый
+  }
+  return bits;
+}
+
 async function compressPdf(st, level) {
   const btn = $('cGo');
   btn.disabled = true;
@@ -815,49 +977,130 @@ async function compressPdf(st, level) {
     const before = st.bytes.length;
     let out;
     if (level === 'raster') {
+      // каждая страница — картинкой: чёрно-белая (текст, чертёж) — 1 бит, 200 dpi, чётко и мало; цветная — JPEG 110 dpi
       const doc = await openPdfJs(st.bytes);
-      const pdf = await createImagePdf();
+      const L = await getPdfLib();
+      const { PDFDocument, PDFName, pushGraphicsState, popGraphicsState, concatTransformationMatrix, drawObject } = L;
+      const pdf = await PDFDocument.create();
       for (let p = 1; p <= doc.numPages; p++) {
         toolMsg(`Страница ${p} из ${doc.numPages}…`);
         const page = await doc.getPage(p);
         const vp = page.getViewport({ scale: 1 });
-        const c = await renderPdfPage(page, vp.width * (110 / 72));
-        pdf.add(c, 0.55, vp.width);
+        const pg = pdf.addPage([vp.width, vp.height]);
+        // 200 dpi, но не больше 25 Мп на холст (огромный лист чертежа не роняет вкладку, особенно на Android)
+        const kk = Math.min(200 / 72, Math.sqrt(25e6 / Math.max(1, vp.width * vp.height)));
+        const c = await renderPdfPage(page, vp.width * kk);
+        const bits = bilevelBits(c);
+        let name;
+        if (bits) {
+          const ref = pdf.context.register(pdf.context.flateStream(bits, { Type: 'XObject', Subtype: 'Image', Width: c.width, Height: c.height, ColorSpace: 'DeviceGray', BitsPerComponent: 1 }));
+          name = pg.node.newXObject('Im', ref);
+        } else {
+          const s = document.createElement('canvas');
+          const k2 = Math.min(110 / 72, Math.sqrt(12e6 / Math.max(1, vp.width * vp.height)));
+          s.width = Math.max(1, Math.round(vp.width * k2)); s.height = Math.max(1, Math.round(vp.height * k2));
+          const g = s.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(c, 0, 0, s.width, s.height);
+          const blob = (await codecEncode(s, 'jpg', 0.55)) || await canvasToBlob(s, 'image/jpeg', 0.55);
+          s.width = s.height = 0;
+          const img = await pdf.embedJpg(new Uint8Array(await blob.arrayBuffer()));
+          name = pg.node.newXObject('Im', img.ref);
+        }
+        pg.pushOperators(pushGraphicsState(), concatTransformationMatrix(vp.width, 0, 0, vp.height, 0, 0), drawObject(name), popGraphicsState());
         c.width = c.height = 0;
+        page.cleanup();
       }
-      out = new Uint8Array(await pdf.blob().arrayBuffer());
+      pdf.setProducer('BullConvert');
+      out = await pdf.save({ useObjectStreams: true });
+      void PDFName;
     } else {
-      const L = { light: { q: 0.82, max: 2600 }, medium: { q: 0.68, max: 1900 }, strong: { q: 0.5, max: 1300 } }[level];
-      const { PDFName, PDFRawStream, PDFArray, PDFNumber } = await getPdfLib();
+      // плотность — по реальному размеру картинки на листе (как Ghostscript/iLovePDF), max — предел на случай, если места не нашли
+      const L = { light: { q: 0.82, dpi: 220, max: 2600 }, medium: { q: 0.7, dpi: 150, max: 1900 }, strong: { q: 0.55, dpi: 110, max: 1300 } }[level];
+      const PL = await getPdfLib();
+      const { PDFName, PDFRawStream, PDFArray, PDFNumber, PDFRef } = PL;
+      await loadLib('pako');
       const pdf = await loadPdfLibDoc(st.bytes);
       const N = (n) => PDFName.of(n);
+      const place = pdfImagePlacement(PL, pdf);
       const objs = pdf.context.enumerateIndirectObjects();
       let done = 0, images = 0;
+      // число цветовых каналов: RGB / серая (в т. ч. ICC-профили с N = 3 / 1); CMYK, палитры и прочее — не трогаем
+      const compsOf = (cs) => {
+        if (cs instanceof PDFRef) cs = pdf.context.lookup(cs);
+        if (cs === N('DeviceRGB') || cs === N('CalRGB')) return 3;
+        if (cs === N('DeviceGray') || cs === N('CalGray')) return 1;
+        if (cs instanceof PDFArray && cs.size() >= 1) {
+          const t = cs.get(0);
+          if (t === N('CalRGB')) return 3;
+          if (t === N('CalGray')) return 1;
+          if (t === N('ICCBased')) { const s = pdf.context.lookup(cs.get(1)); const n = s && s.dict && s.dict.lookup(N('N')); const v = n instanceof PDFNumber ? n.asNumber() : 0; return v === 3 || v === 1 ? v : 0; }
+        }
+        return 0;
+      };
+      // маски прозрачности (/SMask других картинок) не трогаем: им нужна точная серая картинка
+      const masks = new Set();
+      for (const [, o] of objs) if (o instanceof PDFRawStream && o.dict.get(N('Subtype')) === N('Image')) { const m = o.dict.get(N('SMask')); if (m instanceof PDFRef) masks.add(m.toString()); }
       for (const [ref, obj] of objs) {
         if (!(obj instanceof PDFRawStream) || obj.dict.get(N('Subtype')) !== N('Image')) continue;
+        if (masks.has(ref.toString()) || obj.dict.lookup(N('Mask')) instanceof PDFArray) continue; // маска или «прозрачный цвет» — после сжатия цвет-ключ не совпал бы
+        if (obj.dict.get(N('ImageMask')) || obj.dict.lookup(N('Decode'))) continue; // маски и картинки с «обратными» цветами
         const f = obj.dict.get(N('Filter'));
-        const isJpeg = f === N('DCTDecode') || (f instanceof PDFArray && f.size() === 1 && f.get(0) === N('DCTDecode'));
-        if (!isJpeg) continue;
+        const one = (n) => f === N(n) || (f instanceof PDFArray && f.size() === 1 && f.get(0) === N(n));
+        const isJpeg = one('DCTDecode'), isFlate = one('FlateDecode');
+        if (!isJpeg && !isFlate) continue;
+        const bpc = obj.dict.lookup(N('BitsPerComponent'));
+        if (isFlate && !(bpc instanceof PDFNumber && bpc.asNumber() === 8)) continue;
+        const comps = compsOf(obj.dict.get(N('ColorSpace')));
+        if (isFlate && !comps) continue;
         images++;
-        let bmp;
-        try { bmp = await createImageBitmap(new Blob([obj.contents], { type: 'image/jpeg' })); } catch { continue; }
-        const k = Math.min(1, L.max / Math.max(bmp.width, bmp.height));
+        let src;
+        if (isJpeg) {
+          const ji = jpegInfo(obj.contents); // размер — из заголовка, до распаковки (JPEG «65000×65000» уронил бы вкладку)
+          if (!ji || !ji.w || ji.w * ji.h > (IS_IOS || IS_PHONE ? 16e6 : 40e6)) continue;
+          try { src = await createImageBitmap(new Blob([obj.contents], { type: 'image/jpeg' })); } catch { continue; }
+        }
+        else { src = pdfFlateImage(PL, obj, comps); if (!src) continue; }
+        const sw = src.width, sh = src.height;
+        // нужный размер: размер на листе × dpi (картинку, стоящую в нескольких местах, — по самому крупному)
+        const at = place.get(ref.toString());
+        let k = Math.min(1, L.max / Math.max(sw, sh));
+        if (at && at.w > 1 && at.h > 1) k = Math.min(k, Math.max(at.w / 72 * L.dpi / sw, at.h / 72 * L.dpi / sh));
+        k = Math.min(1, Math.max(k, 16 / Math.min(sw, sh)));
         const c = document.createElement('canvas');
-        c.width = Math.max(1, Math.round(bmp.width * k)); c.height = Math.max(1, Math.round(bmp.height * k));
+        c.width = Math.max(1, Math.round(sw * k)); c.height = Math.max(1, Math.round(sh * k));
         const ctx = c.getContext('2d');
+        ctx.imageSmoothingQuality = 'high';
         ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
-        ctx.drawImage(bmp, 0, 0, c.width, c.height);
-        const jpg = dataUrlBytes(c.toDataURL('image/jpeg', L.q));
-        if (jpg.length >= obj.contents.length * 0.95) continue; // и так компактно
+        if (src instanceof ImageData) {
+          const t = document.createElement('canvas'); t.width = sw; t.height = sh; t.getContext('2d').putImageData(src, 0, 0);
+          ctx.drawImage(t, 0, 0, c.width, c.height); t.width = t.height = 0;
+        } else { ctx.drawImage(src, 0, 0, c.width, c.height); src.close(); }
+        const gray = comps === 1 || (isJpeg && compsOf(obj.dict.get(N('ColorSpace'))) === 1);
+        // схемы и снимки экрана без потерь: остаются без потерь (только меньше по размеру), фото — JPEG
+        const photo = isJpeg || looksLikePhoto(ctx.getImageData(0, 0, Math.min(c.width, 600), Math.min(c.height, 600)));
+        let data, filter;
+        if (photo) {
+          const b = await codecEncode(c, 'jpg', L.q, { gray });
+          data = b ? new Uint8Array(await b.arrayBuffer()) : dataUrlBytes(c.toDataURL('image/jpeg', L.q));
+          filter = 'DCTDecode';
+        } else {
+          if (k >= 1) { c.width = c.height = 0; continue; } // уменьшать нечего, перекодировать без потерь смысла нет
+          const id = ctx.getImageData(0, 0, c.width, c.height).data, n = c.width * c.height, raw = new Uint8Array(n * (gray ? 1 : 3));
+          for (let p = 0; p < n; p++) { if (gray) raw[p] = id[p * 4]; else { raw[p * 3] = id[p * 4]; raw[p * 3 + 1] = id[p * 4 + 1]; raw[p * 3 + 2] = id[p * 4 + 2]; } }
+          data = pako.deflate(raw, { level: 9 });
+          filter = 'FlateDecode';
+        }
+        const isGrayOut = photo ? !!(gray && (jpegInfo(data) || {}).comps === 1) : gray; // серая осталась серой (меньше и без цветных пятен)
+        if (data.length >= obj.contents.length * 0.95) { c.width = c.height = 0; continue; } // и так компактно
         const dict = obj.dict;
         dict.set(N('Width'), PDFNumber.of(c.width));
         dict.set(N('Height'), PDFNumber.of(c.height));
-        dict.set(N('ColorSpace'), N('DeviceRGB'));
+        dict.set(N('ColorSpace'), N(isGrayOut ? 'DeviceGray' : 'DeviceRGB'));
         dict.set(N('BitsPerComponent'), PDFNumber.of(8));
-        dict.set(N('Filter'), N('DCTDecode'));
-        dict.delete(N('Decode'));
+        dict.set(N('Filter'), N(filter));
         dict.delete(N('DecodeParms'));
-        pdf.context.assign(ref, PDFRawStream.of(dict, jpg));
+        dict.delete(N('Length'));
+        pdf.context.assign(ref, PDFRawStream.of(dict, data));
+        c.width = c.height = 0;
         done++;
         toolMsg(`Картинок пережато: ${done}…`);
       }
@@ -1045,7 +1288,7 @@ async function makeCollage() {
     const imgs = [];
     for (const f of T.collage) {
       toolMsg(`Загружаю ${imgs.length + 1} из ${T.collage.length}…`);
-      const { img, url } = await loadImage(await imageSource(f, extOf(f.name)));
+      const { img, url } = await loadImage(await imageSource(f, canon(extOf(f.name))));
       imgs.push({ img, url, w: img.naturalWidth, h: img.naturalHeight });
     }
     // ширина ячейки (столбик/сетка) или высота ряда (в ряд) — по самому маленькому снимку, но не больше 1600/800 px
@@ -1090,12 +1333,16 @@ async function openDocEditor(item) {
   area.innerHTML = '<p class="muted">Загрузка документа…</p>';
   area.contentEditable = 'false';
   dlg.showModal();
+  const token = dlg._token = {}; // пока грузилось, окно могли закрыть и открыть другой файл
+  $('editSave').onclick = $('editReset').onclick = null; // кнопки прошлого файла не должны сработать
+  const mine = () => dlg._token === token && dlg.open;
   try {
-    const html = item.editedHtml ?? await docToHtml(item.file, item.ext, () => {}, (s) => { area.innerHTML = `<p class="muted">${escapeHtml(s)}</p>`; });
+    const html = item.editedHtml ?? await docToHtml(item.file, item.ext, () => {}, (s) => { if (mine()) area.innerHTML = `<p class="muted">${escapeHtml(s)}</p>`; });
+    if (!mine()) return;
     area.innerHTML = html;
     area.contentEditable = 'true';
   } catch (e) {
-    area.innerHTML = `<p class="err">${escapeHtml(e.message)}</p>`;
+    if (mine()) area.innerHTML = `<p class="err">${escapeHtml(e.message)}</p>`;
     return;
   }
   $('editSave').onclick = () => {

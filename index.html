@@ -16,6 +16,7 @@
   <meta name="apple-mobile-web-app-title" content="BullConvert">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="footer.css">
   <script src="ui.js"></script>
 </head>
 <body>
@@ -25,12 +26,15 @@
       <nav class="top-actions">
         <button id="toolsBtn" class="navbtn" title="Инструменты" aria-label="Инструменты"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h9m4 0h3M4 17h3m4 0h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg><span>Инструменты</span></button>
         <button id="historyBtn" class="navbtn" title="История" aria-label="История"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg><span>История</span></button>
+        <button id="moreBtn" class="navbtn sq" title="Меню" aria-label="Меню" aria-expanded="false" aria-controls="navMore"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+        <div class="nav-more" id="navMore">
         <button id="installBtn" class="navbtn" title="Установить приложение" aria-label="Установить приложение" hidden><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m-4-4 4 4 4-4M5 20h14"/></svg><span>Установить</span></button>
         <button id="devicesBtn" class="navbtn only-pc" title="Другие устройства" aria-label="Другие устройства"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 18h2"/></svg><span>Устройства</span></button>
-        <a id="adminBtn" class="navbtn" href="admin.html" aria-label="Администратор" hidden><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 20V11m7 9V4m7 16v-6"/></svg><span>Администратор</span> <span id="adminBadge" class="count-badge" hidden></span></a>
+        <a id="adminBtn" class="navbtn" title="Администратор" href="admin.html" aria-label="Администратор" hidden><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 20V11m7 9V4m7 16v-6"/></svg><span>Администратор</span> <span id="adminBadge" class="count-badge" hidden></span></a>
         <button id="langBtn" class="navbtn sq" title="English / Русский">EN</button>
-        <button id="themeBtn" class="navbtn sq" title="Светлая или тёмная тема" aria-label="Светлая или тёмная тема"><svg class="ic sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2m0 15v2m9.5-9.5h-2m-15 0h-2m16.2-6.7-1.4 1.4M6.7 17.3l-1.4 1.4m13.4 0-1.4-1.4M6.7 6.7 5.3 5.3"/></svg><svg class="ic moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg></button>
-        <button id="paletteBtn" class="navbtn sq" title="Цвет оформления" aria-label="Цвет оформления"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.8-.8 1.8-1.7 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-.9.8-1.7 1.7-1.7H17a4 4 0 0 0 4-4C21 6.6 17 3 12 3z"/><circle cx="7.5" cy="11" r="1.2"/><circle cx="10.5" cy="7.3" r="1.2"/><circle class="pal-dot" cx="15" cy="7.5" r="1.6"/></svg></button>
+        <button id="themeBtn" class="navbtn sq" title="Светлая или тёмная тема" aria-label="Светлая или тёмная тема"><svg class="ic sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2m0 15v2m9.5-9.5h-2m-15 0h-2m16.2-6.7-1.4 1.4M6.7 17.3l-1.4 1.4m13.4 0-1.4-1.4M6.7 6.7 5.3 5.3"/></svg><svg class="ic moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg><span class="menu-only">Тема</span></button>
+        <button id="paletteBtn" class="navbtn sq" title="Цвет оформления" aria-label="Цвет оформления"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.8-.8 1.8-1.7 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-.9.8-1.7 1.7-1.7H17a4 4 0 0 0 4-4C21 6.6 17 3 12 3z"/><circle cx="7.5" cy="11" r="1.2"/><circle cx="10.5" cy="7.3" r="1.2"/><circle class="pal-dot" cx="15" cy="7.5" r="1.6"/></svg><span class="menu-only">Цвет</span></button>
+        </div>
       </nav>
     </div>
   </div>
@@ -39,7 +43,7 @@
     <header class="top hero">
       <span class="eyebrow"><span class="dot"></span><span>Работает прямо на вашем устройстве</span></span>
       <h1><span>Любой файл —</span> <span class="accent">в нужном формате</span></h1>
-      <p class="sub"><span class="hide-limited">Документы, PDF, книги, DjVu, фото, таблицы, аудио, видео, архивы</span><span class="only-limited">PDF, Word, Excel, PowerPoint, фото и звук из видео</span><span class="only-pc">, чертежи КОМПАС и AutoCAD</span>. Конвертация идёт прямо на вашем устройстве — файлы никуда не загружаются, работает и без интернета.</p>
+      <p class="sub"><span class="hide-limited">Документы, PDF, книги, DjVu, фото, таблицы, аудио, видео, архивы</span><span class="only-limited">PDF, Word, Excel, PowerPoint, фото и звук из видео</span><span class="only-pc">, чертежи КОМПАС и AutoCAD</span>. Файлы никуда не загружаются, работает без интернета.</p>
     </header>
 
     <section class="work" id="workCard" aria-label="Конвертация">
@@ -52,7 +56,7 @@
     <label id="drop" class="drop" tabindex="0">
       <input id="picker" type="file" multiple hidden>
       <input id="folderPicker" type="file" webkitdirectory multiple hidden>
-      <span class="drop-art" aria-hidden="true"><i>PDF</i><i>DOCX</i><i>JPG</i><b class="drop-icon"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4m-5 5 5-5 5 5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg></b></span>
+      <span class="drop-icon" aria-hidden="true"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4m-5 5 5-5 5 5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg></span>
       <span class="drop-title">Перетащите файлы, папки или архивы сюда</span>
       <span class="drop-hint">или нажмите, чтобы выбрать файлы · <a href="#" id="pickFolder">выбрать папку</a></span>
     </label>
@@ -86,9 +90,9 @@
         <label>Битрейт MP3
           <select id="bitrate">
             <option value="128">128 кбит/с</option>
-            <option value="192" selected>192 кбит/с</option>
+            <option value="192">192 кбит/с</option>
             <option value="256">256 кбит/с</option>
-            <option value="320">320 кбит/с</option>
+            <option value="320" selected>320 кбит/с</option>
           </select>
         </label>
         <label>Разделитель в CSV
@@ -114,7 +118,6 @@
     </section>
 
     <div class="quick">
-      <button type="button" class="quick-card" id="goPrivacy"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2.5 4.5 5.5V12c0 5 3.8 7.8 7.5 9.5 3.7-1.7 7.5-4.5 7.5-9.5V5.5zM8.5 12l2.5 2.5 4.5-5"/></svg><span><b>Приватно</b><small>Файлы не покидают устройство</small></span></button>
       <button type="button" class="quick-card" id="goOffline"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9.5a12 12 0 0 1 5-2.8M20 9.5a12 12 0 0 0-6-3M7 13a7.5 7.5 0 0 1 3-1.7M17 13a7.5 7.5 0 0 0-1.5-1M4 3l16 18M12 18h.01"/></svg><span><b>Без интернета</b><small>Подготовить за один раз</small></span></button>
       <button type="button" class="quick-card" id="goTools"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h9m4 0h3M4 17h3m4 0h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg><span><b>Больше, чем конвертер</b><small>Правка PDF, Word, Excel и фото</small></span></button>
     </div>
@@ -137,21 +140,22 @@
     <details class="formats hide-limited">
       <summary><span>Полный список возможностей</span></summary>
       <div class="formats-grid">
-        <div><h3>Документы</h3><p>DOCX, DOC, RTF, ODT, TXT, Markdown, HTML → <b>PDF, DOCX, DOCX по ГОСТ, ODT, RTF, EPUB, FB2, HTML, Markdown, TXT, PNG, JPG</b></p></div>
-        <div><h3>PDF</h3><p>PDF → <b>DOCX, DOCX по ГОСТ, ODT, Excel, PowerPoint (слайды), PDF с поиском, TXT, Markdown, HTML, EPUB, FB2, PNG, JPG</b></p></div>
+        <div><h3>Документы</h3><p>DOCX, DOC, RTF, ODT, TXT, Markdown, HTML, а также код и журналы (LOG, INI, PY, JS, CSS, C, Java и др.) → <b>PDF, DOCX, DOCX по ГОСТ, ODT, RTF, EPUB, FB2, HTML, Markdown, TXT, PNG, JPG</b>; таблицы из документа → <b>Excel</b></p></div>
+        <div><h3>PDF</h3><p>PDF, AI (Illustrator) → <b>DOCX, DOCX по ГОСТ, ODT, Excel, PowerPoint (слайды), PDF с поиском, TXT, Markdown, HTML, EPUB, FB2, RTF, PNG, JPG, многостраничный TIFF, комикс CBZ</b></p></div>
+        <div><h3>XPS</h3><p>XPS, OXPS → <b>PDF, PNG, JPG, многостраничный TIFF</b></p></div>
         <div><h3>DjVu</h3><p>DjVu → <b>PDF, PDF с поиском, DOCX, TXT, Markdown, HTML, EPUB, FB2, PNG, JPG</b></p></div>
         <div><h3>Правка Word, Excel, PowerPoint</h3><p>Инструменты → <b>правка текста, ячеек и слайдов</b> прямо в файле, <b>замена текста</b> сразу во многих файлах, <b>сбор таблиц</b> в одну</p></div>
-        <div><h3>Презентации</h3><p>PPTX → <b>PDF, JPG, DOCX, TXT, Markdown, HTML</b>; PPT → <b>PDF, DOCX, TXT, Markdown, HTML</b><span class="only-pc">, а также <b>PPTX, JPG</b></span>; ODP → <b>PDF, DOCX, ODT, TXT, Markdown, HTML</b></p></div>
-        <div><h3>Электронные книги</h3><p>EPUB, FB2, MOBI, AZW, PRC → <b>PDF, DOCX, ODT, RTF, EPUB, FB2, TXT, Markdown, HTML, PNG, JPG</b></p></div>
-        <div><h3>Фото</h3><p>HEIC, TIFF, PSD, TGA, PNG, JPG, WEBP, BMP, GIF, SVG, ICO, AVIF → <b>PNG, JPG, WEBP, PDF, PDF с поиском, PNG без фона, PPTX, GIF, TIFF, BMP, ICO, TXT, DOCX, Excel</b></p></div>
-        <div><h3>Таблицы и данные</h3><p>XLSX, XLS, ODS, CSV, TSV, JSON, NDJSON, XML, YAML → <b>PDF, XLSX, XLS, ODS, DOCX, SQL, NDJSON, CSV, TSV, JSON, YAML, XML, HTML, Markdown</b></p></div>
+        <div><h3>Презентации</h3><p>PPTX → <b>PDF, JPG, PNG, DOCX, TXT, Markdown, HTML</b>; PPT → <b>PDF, DOCX, TXT, Markdown, HTML</b><span class="only-pc">, а также <b>PPTX, JPG</b></span>; ODP → <b>PDF, PPTX, PNG, JPG, DOCX, ODT, TXT, Markdown, HTML</b></p></div>
+        <div><h3>Электронные книги</h3><p>EPUB, FB2, MOBI, AZW, PRC → <b>PDF, DOCX, ODT, RTF, EPUB, FB2, TXT, Markdown, HTML, PNG, JPG</b>; комиксы CBZ → <b>PDF</b></p></div>
+        <div><h3>Фото</h3><p>HEIC, TIFF, PSD, TGA, PNG, JPG, JFIF, WEBP, BMP, GIF, SVG, ICO, AVIF, EMF, WMF, PPM, JPEG 2000, JPEG XL, DDS, EXR, HDR, PCX, XCF, DICOM и ещё около 30, RAW с фотоаппаратов (CR2, CR3, NEF, ARW, DNG, RAF, ORF, PEF, RW2) → <b>PNG, JPG, WEBP, AVIF, JPEG XL, JPEG 2000, PDF, PDF с поиском, SVG, EPS, PSD, PPTX, GIF, TIFF, BMP, TGA, ICO, CUR, DDS, EXR, HDR, PCX и другие, TXT, DOCX, Excel</b>; анимированный GIF → <b>MP4, WEBM, анимированный WEBP</b></p></div>
+        <div><h3>Таблицы и данные</h3><p>XLSX, XLS, XLSM, XLSB, XLTX, ODS, FODS, Numbers, DBF, WPS ET, SYLK, DIF, Lotus 1-2-3, Quattro Pro, CSV, TSV, JSON, NDJSON, XML, YAML → <b>PDF, PNG, JPG, XLSX, XLS, XLSB, ODS, FODS, DBF, SYLK, DIF, DOCX, SQL, NDJSON, CSV, TSV, JSON, YAML, XML, HTML, Markdown</b></p></div>
         <div><h3>Письма</h3><p>EML → <b>PDF, DOCX, ODT, RTF, HTML, TXT, Markdown, вложения (ZIP)</b></p></div>
-        <div><h3>Субтитры</h3><p>SRT ↔ <b>VTT</b>; ASS, SSA → <b>SRT, VTT</b>; все → <b>TXT, DOCX, ODT, PDF, HTML</b></p></div>
+        <div><h3>Субтитры</h3><p>SRT ↔ <b>VTT</b>, а также <b>ASS, SBV (YouTube), LRC (тексты песен)</b>; ASS, SSA → <b>SRT, VTT, SBV, LRC</b>; все → <b>TXT, DOCX, ODT, PDF, HTML</b></p></div>
         <div><h3>Контакты и календарь</h3><p>VCF, ICS → <b>Excel, CSV, PDF, DOCX, JSON, HTML</b>; таблица → <b>VCF (контакты), ICS (календарь)</b></p></div>
-        <div><h3>Шрифты</h3><p>TTF, OTF ↔ <b>WOFF</b>; любой шрифт → <b>образец в PDF и PNG</b></p></div>
-        <div><h3>Архивы</h3><p>ZIP, TAR, GZ, TGZ → <b>распаковка</b>, затем любой файл из архива — в нужный формат</p></div>
-        <div><h3>Аудио</h3><p>MP3, WAV, OGG, M4A, FLAC → <b>MP3, WAV</b></p></div>
-        <div><h3>Видео</h3><p>MP4, WEBM, MOV, MKV → <b>MP4, WEBM, GIF, MP3, WAV, кадры JPG</b></p></div>
+        <div><h3>Шрифты</h3><p>TTF, OTF, WOFF, WOFF2, EOT → <b>TTF, WOFF, WOFF2, EOT, SVG-шрифт</b>; любой шрифт → <b>образец в PDF и PNG</b></p></div>
+        <div><h3>Архивы</h3><p>ZIP, RAR, 7Z, TAR, GZ, TGZ, TAR.BZ2, TAR.XZ, ISO, CAB → <b>распаковка</b>, затем любой файл из архива — в нужный формат; перепаковка в <b>ZIP, TAR, TAR.GZ, TAR.BZ2, TAR.XZ</b></p></div>
+        <div><h3>Аудио</h3><p>MP3, WAV, OGG, OPUS, M4A, AAC, FLAC, AIFF, AU, AMR → <b>MP3, WAV, AIFF, M4A, AAC, OGG, OPUS, рингтон iPhone (M4R), MP4 с картинкой</b></p></div>
+        <div><h3>Видео</h3><p>MP4, WEBM, MOV, MKV, M4V, TS, MTS, M2TS, 3GP, 3G2, F4V → <b>MP4, WEBM, MKV, MOV, GIF, MP3, WAV, M4A, AAC, OGG, OPUS, M4R, кадры JPG и PNG</b></p></div>
         <div><h3>Чертежи DXF</h3><p>DXF → <b>PDF, SVG, PNG, JPG</b></p></div>
         <div class="only-pc"><h3>КОМПАС-3D и AutoCAD</h3><p>CDW, FRW → <b>PDF, DOCX, DWG, DXF, PNG, JPG, ODT, RTF</b>; SPW, KDW → <b>PDF, DOCX, XLSX (SPW), RTF, ODT, TXT, PNG, JPG</b>; M3D, A3D → <b>STEP, STL, IGES, PNG, JPG, PDF</b>; DWG → <b>PDF, DXF, CDW, PNG, JPG</b></p></div>
       </div>
@@ -161,7 +165,6 @@
       <h2>Защита данных</h2>
       <p>Файлы конвертируются <b>прямо на вашем устройстве</b> — в браузере. Они не загружаются на сервер, их никто не видит и не хранит. Сайт не требует регистрации, не использует рекламу и cookie; посещения считаются только в обезличенном виде, без имён файлов и IP-адресов.</p>
       <p>История конвертаций, настройки и сохранённая подпись хранятся только в вашем браузере — их можно удалить в любой момент.</p>
-      <p><a href="privacy.html">Политика конфиденциальности</a> · <a href="consent.html">Согласие на обработку персональных данных</a></p>
     </section>
   </main>
 
@@ -267,7 +270,6 @@
       <button class="btn sm" id="imgRotR" title="Повернуть вправо" aria-label="Повернуть вправо"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 5v5h-5"/><path d="M19.5 10a8 8 0 1 0 .5 4"/></svg></button>
       <button class="btn sm" id="imgFlip" title="Отразить" aria-label="Отразить"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18M8 8l-5 8h5zM16 8l5 8h-5z"/></svg></button>
       <button class="btn sm" id="imgCropReset">Сбросить обрезку</button>
-      <button class="btn sm" id="imgBg">Убрать фон</button>
       <button class="btn sm" id="imgSheet" title="Найти лист на фото и выпрямить перспективу">Выровнять лист</button>
       <button class="btn sm" id="imgScan" title="Фото листа бумаги → чистый чёрно-белый скан: убираются тени и неровный свет">Скан документа</button>
       <button class="btn sm" id="imgLight" title="Убрать тени и выровнять освещение, сохранив цвета">Выровнять свет</button>
@@ -309,12 +311,32 @@
     <div class="tool-actions"><button class="btn ghost" id="historyClear">Очистить историю</button></div>
   </dialog>
 
+  <dialog id="reportDlg" class="dlg">
+    <form method="dialog" class="dlg-close"><button class="remove" aria-label="Закрыть">×</button></form>
+    <h2>Сообщить об ошибке</h2>
+    <p>Опишите, что делали и что получилось не так. Ваш файл к письму не прикладывается.</p>
+    <textarea id="reportText" class="notranslate" rows="8" maxlength="900" aria-label="Текст письма"></textarea>
+    <p class="muted small">Выберите свою почту: откроется готовое письмо, отправите его вы сами. Или скопируйте текст и отправьте на адрес <b id="reportMail" class="notranslate"></b>.</p>
+    <p class="muted small"><span>Автор увидит адрес вашей почты и текст письма. Они нужны только для ответа и исправления ошибки.</span> <a href="privacy.html" target="_blank" rel="noopener">Политика конфиденциальности</a></p>
+    <div class="tool-actions" id="reportWays">
+      <button class="btn" data-mail="gmail">Gmail</button>
+      <button class="btn" data-mail="yandex">Яндекс Почта</button>
+      <button class="btn" data-mail="mailru">Mail.ru</button>
+      <button class="btn ghost" data-mail="app">Почта на устройстве</button>
+      <button class="btn ghost" id="reportCopy">Скопировать адрес и текст</button>
+    </div>
+  </dialog>
+
+  <footer class="foot" id="foot"></footer>
+
   <script src="site-config.js"></script>
+  <script src="perf-config.js"></script>
   <script src="i18n.js"></script>
   <script src="bull.js"></script>
   <script src="clean.js"></script>
   <script src="app.js"></script>
   <script src="office.js"></script>
+  <script src="richdoc.js"></script>
   <script src="docx.js"></script>
   <script src="formats.js"></script>
   <script src="formats2.js"></script>

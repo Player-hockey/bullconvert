@@ -1,0 +1,18 @@
+/* Низ сайта: логотип и колонки ссылок. Общий для главной и страниц документов, цвета — из темы страницы */
+body:has(> .foot) { min-height: 100vh; }
+.foot { position: sticky; top: 100vh; border-top: 1px solid var(--border); background: var(--card); color: var(--muted); font-size: 15px; line-height: 1.5; }
+.foot-in { max-width: 1000px; margin: 0 auto; padding: 44px 24px 20px; display: grid; grid-template-columns: 1.35fr 1fr 1.25fr 1.35fr; gap: 32px; }
+.foot-logo { display: inline-flex; align-items: center; gap: 12px; font-size: 21px; font-weight: 750; letter-spacing: -.02em; }
+.foot-logo span span { color: var(--accent); }
+.foot p { margin: 14px 0 0; }
+.foot h2 { margin: 0 0 14px; padding-bottom: 10px; font-size: 16px; font-weight: 700; letter-spacing: 0; color: var(--text); position: relative; }
+.foot h2::after { content: ""; position: absolute; left: 0; bottom: 0; width: 28px; height: 3px; border-radius: 2px; background: var(--accent); }
+.foot ul { list-style: none; margin: 0; padding: 0; }
+.foot li { margin: 0; }
+.foot a, .foot button { display: inline-block; padding: 6px 0; border: 0; background: none; font: inherit; text-align: left; color: var(--text); text-decoration: none; cursor: pointer; overflow-wrap: anywhere; }
+.foot .foot-logo { display: inline-flex; padding: 0; font-size: 21px; font-weight: 750; }
+.foot a:hover, .foot button:hover { color: var(--accent); }
+.foot a:focus-visible, .foot button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+.foot-end { max-width: 1000px; margin: 0 auto; padding: 14px 24px calc(18px + env(safe-area-inset-bottom)); border-top: 1px solid var(--border); font-size: 13px; text-align: center; }
+@media (max-width: 820px) { .foot-in { grid-template-columns: 1fr 1fr; gap: 28px 24px; padding-top: 32px; } .foot-about { grid-column: 1 / -1; } }
+@media (max-width: 480px) { .foot-in { padding: 28px 16px 16px; } .foot-mail { grid-column: 1 / -1; } .foot a, .foot button { padding: 9px 0; } }

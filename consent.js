@@ -31,7 +31,7 @@
     document.head.appendChild(s);
   });
   async function consentPdf() {
-    if (!window.pdfMake) await load('vendor/npm/pdfmake@0.2.10/build/pdfmake.bc2.min.js');
+    if (!window.pdfMake) await load('vendor/npm/pdfmake@0.2.10/build/pdfmake.bc11.min.js');
     if (!window.pdfMake.vfs) await load('vendor/npm/pdfmake@0.2.10/build/vfs_fonts.js');
     const text = (el) => el.textContent.replace(/→/g, '—').replace(/\s+/g, ' ').trim(); // стрелки нет в шрифте PDF
     const body = [...document.querySelectorAll('#doc > *')].map((el) => (el.tagName === 'UL'

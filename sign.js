@@ -165,10 +165,13 @@ async function docPlainText(file) {
 /** Разница двух последовательностей (алгоритм Майерса): [{op: '=', '-', '+', v}] */
 function diffSeq(a, b) {
   const n = a.length, m = b.length, max = n + m;
-  const v = new Int32Array(2 * max + 2), trace = [];
-  const off = max + 1;
+  const v = new Int32Array(2 * max + 4), trace = [];
+  const off = max + 2;
+  // на шаге d хранится только окно k = −(d+1)…d+1 (а не весь массив): память растёт как d², а не d·(n+m)
+  let kept = 0;
   outer: for (let d = 0; d <= max; d++) {
-    trace.push(v.slice());
+    trace.push(v.slice(off - d - 1, off + d + 2));
+    kept += 2 * d + 3;
     for (let k = -d; k <= d; k += 2) {
       let x = k === -d || (k !== d && v[off + k - 1] < v[off + k + 1]) ? v[off + k + 1] : v[off + k - 1] + 1;
       let y = x - k;
@@ -176,15 +179,16 @@ function diffSeq(a, b) {
       v[off + k] = x;
       if (x >= n && y >= m) break outer;
     }
-    if (d > 20000) break; // слишком разные тексты — дальше не ищем
+    // слишком разные тексты (≈120 МБ на поиск) — без выравнивания: всё старое удалено, всё новое добавлено
+    if (kept > 3e7) return [...a.map((t) => ({ op: '-', v: t })), ...b.map((t) => ({ op: '+', v: t }))];
   }
   // обратный проход
   const out = [];
   let x = n, y = m;
   for (let d = trace.length - 1; d >= 0 && (x > 0 || y > 0); d--) {
-    const vv = trace[d], k = x - y;
-    const prevK = k === -d || (k !== d && vv[off + k - 1] < vv[off + k + 1]) ? k + 1 : k - 1;
-    const px = vv[off + prevK], py = px - prevK;
+    const w = trace[d], k = x - y, at = (kk) => w[kk + d + 1];
+    const prevK = k === -d || (k !== d && at(k - 1) < at(k + 1)) ? k + 1 : k - 1;
+    const px = at(prevK), py = px - prevK;
     while (x > px && y > py) { out.push({ op: '=', v: a[x - 1] }); x--; y--; }
     if (d > 0) { if (x === px) { out.push({ op: '+', v: b[y - 1] }); y--; } else { out.push({ op: '-', v: a[x - 1] }); x--; } }
   }
@@ -209,8 +213,10 @@ async function runCompare(st) {
     const html = [];
     let added = 0, removed = 0;
     // похожесть абзацев по словам (0…1): правленый абзац похож на старый
+    const sets = new Map(); // наборы слов абзацев считаются один раз
+    const setOf = (x) => { let s = sets.get(x); if (!s) sets.set(x, (s = new Set(x.toLowerCase().split(/\s+/)))); return s; };
     const sim = (x, y) => {
-      const A = new Set(x.toLowerCase().split(/\s+/)), B = new Set(y.toLowerCase().split(/\s+/));
+      const A = setOf(x), B = setOf(y);
       let common = 0; for (const t of A) if (B.has(t)) common++;
       return common / Math.max(1, Math.min(A.size, B.size));
     };
@@ -223,6 +229,12 @@ async function runCompare(st) {
       while (i < ops.length && ops[i].op !== '=') { (ops[i].op === '-' ? D : I).push(ops[i].v); i++; }
       // выравнивание по порядку: динамика по похожести (> 0.35 — тот же абзац)
       const n = D.length, m = I.length;
+      // очень большой участок (тысячи абзацев с обеих сторон) — без попарного сравнения: удалённое, затем добавленное
+      if (n * m > 4e6) {
+        for (const t of D) { removed++; html.push(`<p class="cmp-del"><del>${escapeHtml(t)}</del></p>`); }
+        for (const t of I) { added++; html.push(`<p class="cmp-ins"><ins>${escapeHtml(t)}</ins></p>`); }
+        continue;
+      }
       const dp = Array.from({ length: n + 1 }, () => new Float64Array(m + 1));
       for (let a = n - 1; a >= 0; a--) for (let b = m - 1; b >= 0; b--) {
         const s = sim(D[a], I[b]);

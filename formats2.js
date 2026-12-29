@@ -76,7 +76,7 @@ async function tgaToCanvas(file) {
     if (px === 1) d[t] = d[t + 1] = d[t + 2] = raw[s];
     else if (px === 2) { const v = raw[s] | (raw[s + 1] << 8); d[t] = ((v >> 10) & 31) * 8.2; d[t + 1] = ((v >> 5) & 31) * 8.2; d[t + 2] = (v & 31) * 8.2; }
     else { d[t] = raw[s + 2]; d[t + 1] = raw[s + 1]; d[t + 2] = raw[s]; }
-    d[t + 3] = px === 4 ? raw[s + 3] : 255;
+    d[t + 3] = px === 4 && (desc & 15) ? raw[s + 3] : 255; // 0 бит прозрачности в заголовке — четвёртый байт не альфа (часто нули)
   }
   g.putImageData(img, 0, 0);
   return canvas;
@@ -126,7 +126,7 @@ async function imagesToPptx(slides) {
 /** PDF/DjVu → PPTX: каждая страница — слайд */
 async function pagesToPptx(file, ext, opts, onProgress, onStatus) {
   const slides = [];
-  const q = Math.min(0.95, Math.max(0.7, opts.quality || 0.9));
+  const q = Math.min(1, Math.max(0.7, opts.quality || 0.9));
   for await (const pg of pagesOf(file, ext)) {
     onStatus(`Страница ${pg.index} из ${pg.total}…`);
     const c = await pg.canvas();
@@ -144,7 +144,14 @@ const vcfUnescape = (s) => String(s).replace(/\\n/gi, '\n').replace(/\\([,;\\])/
 
 function parseVcf(text) {
   // перенос длинных строк: следующая строка начинается с пробела; в QUOTED-PRINTABLE — «=» в конце
-  const lines = text.replace(/\r\n?/g, '\n').replace(/=\n/g, '').replace(/\n[ \t]/g, '').split('\n');
+  // (только в таких строках: base64 фото тоже кончается на «=»)
+  const raw = text.replace(/\r\n?/g, '\n').replace(/\n[ \t]/g, '').split('\n');
+  const lines = [];
+  for (let k = 0; k < raw.length; k++) {
+    let l = raw[k];
+    if (/^[^:]*QUOTED-PRINTABLE[^:]*:/i.test(l)) while (l.endsWith('=') && k + 1 < raw.length) l = l.slice(0, -1) + raw[++k];
+    lines.push(l);
+  }
   const rows = [];
   let cur = null;
   for (const line of lines) {
@@ -225,8 +232,12 @@ function icsDate(v, allDay) {
 function parseIcs(text) {
   const lines = text.replace(/\r\n?/g, '\n').replace(/\n[ \t]/g, '').split('\n');
   const rows = [];
-  let ev = null;
+  let ev = null, inAlarm = false;
   for (const line of lines) {
+    // напоминание внутри события (VALARM) — своё DESCRIPTION, его не берём
+    if (/^BEGIN:VALARM/i.test(line)) { inAlarm = true; continue; }
+    if (/^END:VALARM/i.test(line)) { inAlarm = false; continue; }
+    if (inAlarm) continue;
     if (/^BEGIN:VEVENT/i.test(line)) { ev = {}; continue; }
     if (/^END:VEVENT/i.test(line)) {
       if (ev) rows.push({ 'Начало': ev.start || '', 'Конец': ev.end || '', 'Событие': ev.summary || '', 'Место': ev.location || '', 'Описание': ev.description || '' });
@@ -287,7 +298,7 @@ function rowsToIcs(rows) {
 
 function rowsToSql(sheets, title) {
   const ident = (s) => '"' + String(s).replace(/"/g, '""') + '"';
-  const num = (v) => typeof v === 'number' || /^-?\d+(\.\d+)?$/.test(String(v));
+  const num = (v) => typeof v === 'number' || /^-?(0|[1-9]\d*)(\.\d+)?$/.test(String(v)); // «007» — текст (коды, артикулы)
   const lit = (v) => (v === '' || v == null ? 'NULL' : num(v) ? String(v) : "'" + String(v).replace(/'/g, "''") + "'");
   const out = [`-- BullConvert: ${title}`, ''];
   for (const s of sheets) {
@@ -296,7 +307,7 @@ function rowsToSql(sheets, title) {
     const t = ident((sheets.length > 1 ? s.name : title).replace(/\s+/g, '_').slice(0, 60) || 'data');
     const type = (c) => {
       const vals = s.rows.map((r) => r[c]).filter((v) => v !== '' && v != null);
-      if (vals.length && vals.every((v) => /^-?\d+$/.test(String(v)))) return 'INTEGER';
+      if (vals.length && vals.every((v) => /^-?(0|[1-9]\d*)$/.test(String(v)))) return 'INTEGER'; // «007» — текст
       return vals.length && vals.every(num) ? 'REAL' : 'TEXT';
     };
     out.push(`CREATE TABLE ${t} (`, cols.map((c) => `  ${ident(c)} ${type(c)}`).join(',\n'), ');', '');
@@ -372,24 +383,30 @@ function untar(u8, budget) {
     if (u8.subarray(o, o + 512).every((b) => b === 0)) break;
     let name = str(o, 100);
     const size = parseInt(str(o + 124, 12).trim() || '0', 8) || 0, type = String.fromCharCode(u8[o + 156] || 48);
+    if (!(size >= 0)) break; // испорченный размер — иначе цикл не двинется
     const prefix = str(o + 345, 155);
     if (prefix && str(o + 257, 5) === 'ustar') name = prefix + '/' + name;
     const data = u8.subarray(o + 512, o + 512 + size);
     if (type === 'L') longName = str(o + 512, size); // длинное имя GNU
+    else if (type === 'x') { // PAX: записи «длина ключ=значение\n», берём path
+      const m = /(?:^|\n)\d+ path=([^\n]*)\n/.exec(new TextDecoder('utf-8').decode(data));
+      if (m) longName = m[1];
+    }
     else if (type === '0' || type === '7') {
       const full = (longName || name).replace(/^\.\//, '');
       longName = null;
       if (full && !/(^|\/)(__MACOSX|\.DS_Store)/.test(full)) takeFile(budget), out.push({ file: new File([data.slice()], full.split('/').pop()), path: dirOf(full) });
-    } else if (type !== 'x' && type !== 'g') longName = null;
+    } else if (type !== 'x' && type !== 'g' && type !== 'L') longName = null;
     o += 512 + Math.ceil(size / 512) * 512;
   }
   return out;
 }
 
 async function extractTarGz(file, ext, budget) {
-  let u8 = new Uint8Array(await file.arrayBuffer());
-  if (u8[0] === 0x1f && u8[1] === 0x8b) u8 = await gunzip(file, budget);
-  else if (ext === 'gz' || ext === 'tgz') throw new Error('Архив GZ повреждён (нет подписи gzip).');
+  const sig = new Uint8Array(await file.slice(0, 2).arrayBuffer()); // для GZ весь сжатый файл в память не читаем
+  const gz = sig[0] === 0x1f && sig[1] === 0x8b;
+  let u8 = gz ? await gunzip(file, budget) : new Uint8Array(await file.arrayBuffer());
+  if (gz) { /* распакован */ } else if (ext === 'gz' || ext === 'tgz') throw new Error('Архив GZ повреждён (нет подписи gzip).');
   const isTar = u8.length > 262 && String.fromCharCode(...u8.subarray(257, 262)) === 'ustar';
   // внутри .gz может быть не архив, а один сжатый файл
   if (!isTar && ext !== 'tar') return [{ file: new File([u8], baseOf(file.name) || 'файл'), path: '' }];
@@ -434,7 +451,7 @@ async function sfntToWoff(u8) {
 
 async function woffToSfnt(u8) {
   const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
-  if (dv.getUint32(0) !== 0x774F4646) throw new Error(dv.getUint32(0) === 0x774F4632 ? 'WOFF2 пока не поддерживается — нужен WOFF, TTF или OTF.' : 'Это не шрифт WOFF.');
+  if (dv.getUint32(0) !== 0x774F4646) throw new Error('Это не шрифт WOFF.');
   const flavor = dv.getUint32(4), n = dv.getUint16(12);
   const tables = [];
   for (let i = 0; i < n; i++) {
@@ -487,15 +504,431 @@ async function fontSpecimen(bytes, name) {
   return c;
 }
 
+/* fonteditor-core (MIT): WOFF2, EOT, SVG-шрифты и перевод контуров OTF (CFF) в TTF */
+let fontEditorPromise = null;
+const fontEditor = () => (fontEditorPromise ||= (async () => {
+  const F = await import(vendorUrl('npm/fonteditor-core@2.6.3/_esm.mjs'));
+  await F.woff2.init(vendorUrl('npm/fonteditor-core@2.6.3/woff2/woff2.wasm'));
+  return F;
+})().catch((e) => { fontEditorPromise = null; throw new Error('Не удалось загрузить модуль шрифтов. Обновите страницу.', { cause: e }); }));
+
+/** EOT → исходный TTF/OTF (несжатый EOT — без потерь) */
+async function eotToSfnt(u8) {
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  const size = dv.getUint32(0, true), dataSize = dv.getUint32(4, true), flags = dv.getUint32(12, true);
+  if (size !== u8.length || dataSize > size || dv.getUint16(34, true) !== 0x504C) throw new Error('Это не шрифт EOT.');
+  if (!(flags & 4)) {
+    const data = u8.slice(size - dataSize);
+    if (flags & 0x10000000) for (let k = 0; k < data.length; k++) data[k] ^= 0x50;
+    return data;
+  }
+  throw new Error('Сжатый EOT (MicroType Express) пока не поддерживается.');
+}
+
+/** TTF → EOT: заголовок от fonteditor, внутри — исходный шрифт целиком (кернинг, хинтинг сохраняются) */
+function sfntToEot(F, ttf) {
+  const hdrSrc = new Uint8Array(F.Font.create(ttf.buffer.slice(ttf.byteOffset, ttf.byteOffset + ttf.length), { type: 'ttf' }).write({ type: 'eot' }));
+  const hv = new DataView(hdrSrc.buffer);
+  const hdrLen = hv.getUint32(0, true) - hv.getUint32(4, true);
+  const out = new Uint8Array(hdrLen + ttf.length);
+  out.set(hdrSrc.subarray(0, hdrLen)); out.set(ttf, hdrLen);
+  const ov = new DataView(out.buffer);
+  ov.setUint32(0, out.length, true); ov.setUint32(4, ttf.length, true); ov.setUint32(12, 0, true);
+  const t = new DataView(ttf.buffer, ttf.byteOffset, ttf.byteLength), n = t.getUint16(4);
+  for (let k = 0; k < n; k++) if (t.getUint32(12 + k * 16) === 0x68656164) ov.setUint32(60, t.getUint32(t.getUint32(12 + k * 16 + 8) + 8), true); // head.checkSumAdjustment
+  return out;
+}
+
+const isOtf = (u8) => u8.length > 4 && u8[0] === 0x4F && u8[1] === 0x54 && u8[2] === 0x54 && u8[3] === 0x4F;
+
 async function convertFont(file, ext, target, opts, onStatus) {
-  let u8 = new Uint8Array(await file.arrayBuffer()), otf = ext === 'otf';
-  if (ext === 'woff') ({ bytes: u8, otf } = await woffToSfnt(u8));
+  let u8 = new Uint8Array(await file.arrayBuffer()), otf;
+  try {
+    if (ext === 'woff') u8 = (await woffToSfnt(u8)).bytes;
+    else if (ext === 'woff2') u8 = new Uint8Array((await fontEditor()).woff2.decode(u8));
+    else if (ext === 'eot') u8 = await eotToSfnt(u8);
+  } catch (e) { throw e.message.startsWith('Это не') || e.message.startsWith('Не удалось загрузить') ? e : new Error(`Не удалось прочитать шрифт ${ext.toUpperCase()}.`, { cause: e }); }
+  otf = isOtf(u8);
   if (target === 'woff') return new Blob([await sfntToWoff(u8)], { type: 'font/woff' });
-  if (target === 'ttf') return { blob: new Blob([u8], { type: otf ? 'font/otf' : 'font/ttf' }), ext: otf ? 'otf' : 'ttf' };
+  if (target === 'ttf' && !otf) return { blob: new Blob([u8], { type: 'font/ttf' }), ext: 'ttf' };
+  if (target === 'woff2') return new Blob([(await fontEditor()).woff2.encode(u8)], { type: 'font/woff2' });
+  if (['ttf', 'eot', 'svg'].includes(target)) {
+    const F = await fontEditor();
+    onStatus && onStatus('Перевод шрифта…');
+    let ttf = u8;
+    try {
+      if (otf || target === 'svg') { // контуры CFF → TrueType (таблицы раскладки при этом не переносятся)
+        const font = F.Font.create(u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.length), { type: otf ? 'otf' : 'ttf' });
+        if (target === 'svg') return new Blob([font.write({ type: 'svg' })], { type: 'image/svg+xml' });
+        ttf = new Uint8Array(font.write({ type: 'ttf' }));
+      }
+    } catch (e) { throw new Error('Не удалось прочитать шрифт.', { cause: e }); }
+    if (target === 'ttf') return { blob: new Blob([ttf], { type: 'font/ttf' }), ext: 'ttf' };
+    return new Blob([sfntToEot(F, ttf)], { type: 'application/vnd.ms-fontobject' });
+  }
   onStatus && onStatus('Образец шрифта…');
   const canvas = await fontSpecimen(u8, baseOf(file.name));
   if (target === 'png') return canvasToBlob(canvas, 'image/png');
   const pdf = await createImagePdf();
   pdf.add(canvas, 0.95, 595.28);
   return pdf.blob();
+}
+
+/* ---------- XPS / OXPS (Microsoft): свой разбор страниц, без сторонних библиотек ---------- */
+async function* xpsPages(file) {
+  await loadLib('jszip');
+  let zip;
+  try { zip = await JSZip.loadAsync(file); } catch { throw new Error('Не удалось открыть XPS (файл повреждён или это не XPS).'); }
+  const names = new Map(Object.keys(zip.files).map((n) => [n.toLowerCase(), n]));
+  const norm = (p) => {
+    const out = [];
+    let d = String(p || '').split('#')[0];
+    try { d = decodeURIComponent(d); } catch { /* оставить как есть */ }
+    for (const s of d.replace(/\\/g, '/').split('/')) {
+      if (s === '..') out.pop(); else if (s && s !== '.') out.push(s);
+    }
+    return out.join('/');
+  };
+  const join = (base, rel) => { rel = rel || ''; return norm(rel.startsWith('/') ? rel : base.replace(/[^/]*$/, '') + rel); };
+  const entry = (p) => { const n = names.get(norm(p).toLowerCase()); return n ? zip.file(n) : null; };
+  const xml = async (p) => {
+    const f = entry(p);
+    if (!f) throw new Error('В файле XPS не хватает части: ' + p);
+    const d = new DOMParser().parseFromString(await f.async('string'), 'application/xml');
+    if (d.getElementsByTagName('parsererror').length) throw new Error('Часть файла XPS повреждена: ' + p);
+    return d;
+  };
+  let root = 'FixedDocumentSequence.fdseq';
+  if (entry('_rels/.rels')) {
+    for (const r of (await xml('_rels/.rels')).getElementsByTagName('Relationship')) {
+      if (/fixedrepresentation$/i.test(r.getAttribute('Type') || '') && r.getAttribute('Target')) root = norm(r.getAttribute('Target'));
+    }
+  }
+  const pages = [];
+  const seq = await xml(root);
+  for (const ref of seq.getElementsByTagName('DocumentReference')) {
+    if (!ref.getAttribute('Source')) continue;
+    const docPath = join(root, ref.getAttribute('Source'));
+    const doc = await xml(docPath);
+    for (const pc of doc.getElementsByTagName('PageContent')) if (pc.getAttribute('Source')) pages.push(join(docPath, pc.getAttribute('Source')));
+  }
+  if (!pages.length) throw new Error('В файле XPS нет страниц.');
+  const fonts = new Map(), images = new Map(), dicts = new Map();
+  const ctx = { entry, join, xml, fonts, images, dicts };
+  try {
+    for (let i = 0; i < pages.length; i++) {
+      const path = pages[i];
+      yield { index: i + 1, total: pages.length, canvas: () => renderXpsPage(ctx, path) };
+    }
+  } finally { // освободить картинки и шрифты документа
+    for (const p of images.values()) p.then((b) => { if (b && b.close) b.close(); }).catch(() => {});
+    for (const p of fonts.values()) p.then((f) => { if (f) document.fonts.delete(f.face); }).catch(() => {});
+  }
+}
+
+/** Мини-язык геометрии XPS почти совпадает с путями SVG; F0/F1 в начале — правило заливки */
+function xpsGeometry(s) {
+  const m = /^\s*F\s*([01])/.exec(s);
+  return { path: new Path2D(m ? s.slice(m[0].length) : s), rule: m && m[1] === '1' ? 'nonzero' : 'evenodd' };
+}
+
+function xpsColor(s, opacity = 1) {
+  s = (s || '').trim();
+  let a = 1, r = 0, g = 0, b = 0;
+  if (/^sc#/i.test(s)) { // scRGB: линейные доли → sRGB
+    const v = s.slice(3).split(/[\s,]+/).map(Number);
+    if (v.length === 4) a = v.shift();
+    const gam = (x) => Math.round(255 * Math.max(0, Math.min(1, x <= 0.0031308 ? 12.92 * x : 1.055 * x ** (1 / 2.4) - 0.055)));
+    [r, g, b] = v.map(gam);
+  } else if (/^#[0-9a-f]{6,8}$/i.test(s)) {
+    const h = s.slice(1);
+    if (h.length === 8) { a = parseInt(h.slice(0, 2), 16) / 255; }
+    const o = h.length === 8 ? 2 : 0;
+    r = parseInt(h.slice(o, o + 2), 16); g = parseInt(h.slice(o + 2, o + 4), 16); b = parseInt(h.slice(o + 4, o + 6), 16);
+  } else return null;
+  return `rgba(${r},${g},${b},${+(a * opacity).toFixed(4)})`;
+}
+
+const xpsNums = (s) => (s || '').trim().split(/[\s,]+/).filter(Boolean).map(Number);
+const xpsMatrix = (s) => { const v = xpsNums(s); return v.length === 6 ? new DOMMatrix(v) : null; };
+
+async function renderXpsPage(ctx, path) {
+  const doc = await ctx.xml(path);
+  const page = doc.documentElement;
+  const W = parseFloat(page.getAttribute('Width')) || 816, H = parseFloat(page.getAttribute('Height')) || 1056;
+  const k = Math.min(1700 / W, Math.sqrt(30e6 / (W * H)));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(W * k)); c.height = Math.max(1, Math.round(H * k));
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  g.scale(k, k);
+
+  const KEY_NS = 'http://schemas.microsoft.com/xps/2005/06/resourcedictionary-key';
+  const resStack = [];
+  const prop = (el, name) => { for (const ch of el.children) if (ch.localName === `${el.localName}.${name}`) return ch.firstElementChild; return null; };
+  const lookup = (v) => {
+    const m = /^\{StaticResource\s+([^}]+)\}$/.exec((v || '').trim());
+    if (!m) return null;
+    for (let i = resStack.length - 1; i >= 0; i--) if (resStack[i].has(m[1].trim())) return resStack[i].get(m[1].trim());
+    return null;
+  };
+  const loadResources = async (el) => {
+    const map = new Map();
+    const holder = [...el.children].find((ch) => ch.localName === `${el.localName}.Resources`);
+    if (!holder) return null;
+    for (const rd of holder.children) {
+      let src = rd;
+      const s = rd.getAttribute('Source');
+      if (s) {
+        const p = ctx.join(path, s);
+        if (!ctx.dicts.has(p)) ctx.dicts.set(p, (await ctx.xml(p)).documentElement);
+        src = ctx.dicts.get(p);
+      }
+      for (const it of src.children) {
+        const key = it.getAttributeNS(KEY_NS, 'Key') || it.getAttribute('x:Key');
+        if (key) map.set(key, it);
+      }
+    }
+    return map;
+  };
+
+  const image = async (uri) => {
+    const p = ctx.join(path, uri.replace(/^\{ColorConvertedBitmap\s+([^\s}]+).*$/, '$1'));
+    if (!ctx.images.has(p)) {
+      ctx.images.set(p, (async () => {
+        const f = ctx.entry(p);
+        if (!f) return null;
+        const blob = await f.async('blob');
+        try { return await createImageBitmap(blob); } catch { /* не PNG/JPG */ }
+        if (/\.tiff?$/i.test(p)) { try { return (await tiffCanvases(new File([blob], 'x.tif'), 1))[0]; } catch { /* нет */ } }
+        return null; // HD Photo (WDP) браузер не читает
+      })());
+    }
+    return ctx.images.get(p);
+  };
+
+  const font = async (uri) => {
+    const p = ctx.join(path, uri);
+    if (!ctx.fonts.has(p)) {
+      ctx.fonts.set(p, (async () => {
+        const f = ctx.entry(p);
+        if (!f) return null;
+        const data = new Uint8Array(await f.async('uint8array'));
+        const base = p.split('/').pop().replace(/\.[^.]*$/, '');
+        const hex = base.replace(/[^0-9a-f]/gi, '');
+        if (/\.odttf$/i.test(p) && hex.length === 32) { // «запутанный» шрифт: первые 32 байта XOR с GUID из имени
+          const key = [...Array(16)].map((_, i) => parseInt(hex.substr(i * 2, 2), 16));
+          for (let i = 0; i < 16; i++) { data[i] ^= key[15 - i]; data[i + 16] ^= key[15 - i]; }
+        }
+        const fam = 'xps' + Math.random().toString(36).slice(2);
+        try { const ff = new FontFace(fam, data); await ff.load(); document.fonts.add(ff); return { fam, face: ff }; } catch { return null; }
+      })());
+    }
+    return ctx.fonts.get(p);
+  };
+
+  // кисть → раскраска заданной фигуры
+  const brushOf = (attr, el, name) => {
+    const v = el.getAttribute(name);
+    if (v && !v.startsWith('{')) { const col = xpsColor(v); return col ? { solid: col } : null; }
+    const b = (v && lookup(v)) || prop(el, name);
+    return b ? { el: b } : null;
+  };
+  const gradient = (b, opacity) => {
+    const stops = [...b.getElementsByTagName('GradientStop')].map((s) => [Math.max(0, Math.min(1, parseFloat(s.getAttribute('Offset')) || 0)), xpsColor(s.getAttribute('Color'), opacity) || 'rgba(0,0,0,0)']);
+    let grd;
+    if (b.localName === 'LinearGradientBrush') {
+      const [x0, y0] = xpsNums(b.getAttribute('StartPoint')), [x1, y1] = xpsNums(b.getAttribute('EndPoint'));
+      grd = g.createLinearGradient(x0 || 0, y0 || 0, x1 || 0, y1 || 0);
+    } else {
+      const [cx, cy] = xpsNums(b.getAttribute('Center')), [ox, oy] = xpsNums(b.getAttribute('GradientOrigin'));
+      const r = parseFloat(b.getAttribute('RadiusX')) || 1;
+      grd = g.createRadialGradient(ox ?? cx, oy ?? cy, 0, cx || 0, cy || 0, r);
+    }
+    stops.sort((a, b2) => a[0] - b2[0]).forEach(([o, col]) => grd.addColorStop(o, col));
+    return grd;
+  };
+  const firstColor = (b, opacity) => {
+    const s = b.getElementsByTagName('GradientStop')[0];
+    return xpsColor(b.getAttribute('Color') || (s && s.getAttribute('Color')), opacity) || '#000';
+  };
+  const paint = async (brush, shape, rule, stroke) => {
+    if (!brush) return;
+    if (brush.solid) { if (stroke) { g.strokeStyle = brush.solid; g.stroke(shape); } else { g.fillStyle = brush.solid; g.fill(shape, rule); } return; }
+    const b = brush.el, op = parseFloat(b.getAttribute('Opacity') ?? '1');
+    const bt = xpsMatrix(b.getAttribute('Transform')) || (prop(b, 'Transform') && xpsMatrix(prop(b, 'Transform').getAttribute('Matrix')));
+    if (b.localName === 'SolidColorBrush') {
+      const col = xpsColor(b.getAttribute('Color'), op) || '#000';
+      if (stroke) { g.strokeStyle = col; g.stroke(shape); } else { g.fillStyle = col; g.fill(shape, rule); }
+      return;
+    }
+    if (stroke) { g.strokeStyle = /Gradient/.test(b.localName) ? gradient(b, op) : firstColor(b, op); g.stroke(shape); return; }
+    g.save();
+    g.clip(shape, rule);
+    if (bt) g.transform(bt.a, bt.b, bt.c, bt.d, bt.e, bt.f);
+    if (/Gradient/.test(b.localName)) { g.fillStyle = gradient(b, op); g.fillRect(-1e5, -1e5, 2e5, 2e5); }
+    else if (b.localName === 'ImageBrush') {
+      const img = await image(b.getAttribute('ImageSource') || '');
+      const [vx, vy, vw, vh] = xpsNums(b.getAttribute('Viewport'));
+      if (img && vw && vh) {
+        let [bx, by, bw, bh] = xpsNums(b.getAttribute('Viewbox'));
+        // Viewbox — в 1/96 дюйма картинки; если он охватывает всю картинку (обычный случай), берём её целиком при любом DPI
+        if (!(bw > 0 && bh > 0)) { bx = 0; by = 0; bw = img.width; bh = img.height; }
+        else if (bx === 0 && by === 0 && Math.abs(bw / bh - img.width / img.height) < 0.01 * (img.width / img.height)) { bw = img.width; bh = img.height; }
+        g.globalAlpha *= op;
+        const tile = (b.getAttribute('TileMode') || 'None') !== 'None';
+        if (!tile) g.drawImage(img, bx, by, bw, bh, vx, vy, vw, vh);
+        else {
+          const t = document.createElement('canvas');
+          const tk = Math.max(1e-3, Math.min(4, k, 4096 / vw, 4096 / vh));
+          t.width = Math.min(4096, Math.max(1, Math.round(vw * tk))); t.height = Math.min(4096, Math.max(1, Math.round(vh * tk)));
+          t.getContext('2d').drawImage(img, bx, by, bw, bh, 0, 0, t.width, t.height);
+          const pat = g.createPattern(t, 'repeat');
+          pat.setTransform(new DOMMatrix([1 / tk, 0, 0, 1 / tk, vx, vy]));
+          g.fillStyle = pat; g.fillRect(-1e5, -1e5, 2e5, 2e5);
+        }
+      }
+    }
+    g.restore();
+  };
+
+  const geometryOf = (el, name) => {
+    const v = el.getAttribute(name);
+    let gel = null;
+    if (v && !v.trim().startsWith('{')) return xpsGeometry(v);
+    gel = (v && lookup(v)) || prop(el, name);
+    if (!gel) return null;
+    if (gel.localName !== 'PathGeometry') return null;
+    let d = gel.getAttribute('Figures') || '';
+    for (const fig of gel.getElementsByTagName('PathFigure')) {
+      d += ` M ${fig.getAttribute('StartPoint')}`;
+      for (const sg of fig.children) {
+        const pts = sg.getAttribute('Points') || '';
+        if (sg.localName === 'PolyLineSegment') d += ` L ${pts}`;
+        else if (sg.localName === 'PolyBezierSegment') d += ` C ${pts}`;
+        else if (sg.localName === 'PolyQuadraticBezierSegment') d += ` Q ${pts}`;
+        else if (sg.localName === 'ArcSegment') {
+          d += ` A ${sg.getAttribute('Size')} ${sg.getAttribute('RotationAngle') || 0} ${sg.getAttribute('IsLargeArc') === 'true' ? 1 : 0} ${sg.getAttribute('SweepDirection') === 'Clockwise' ? 1 : 0} ${sg.getAttribute('Point')}`;
+        }
+      }
+      if (fig.getAttribute('IsClosed') === 'true') d += ' Z';
+    }
+    const res = { path: new Path2D(d.trim()), rule: gel.getAttribute('FillRule') === 'NonZero' ? 'nonzero' : 'evenodd' };
+    const t = xpsMatrix(gel.getAttribute('Transform'));
+    if (t) { const p2 = new Path2D(); p2.addPath(res.path, t); res.path = p2; }
+    return res;
+  };
+
+  const common = (el) => {
+    const m = xpsMatrix(el.getAttribute('RenderTransform')) || (prop(el, 'RenderTransform') && xpsMatrix(prop(el, 'RenderTransform').getAttribute('Matrix')))
+      || (lookup(el.getAttribute('RenderTransform')) && xpsMatrix(lookup(el.getAttribute('RenderTransform')).getAttribute('Matrix')));
+    if (m) g.transform(m.a, m.b, m.c, m.d, m.e, m.f);
+    const clip = geometryOf(el, 'Clip');
+    if (clip) g.clip(clip.path, clip.rule);
+    const op = parseFloat(el.getAttribute('Opacity'));
+    if (op >= 0 && op < 1) g.globalAlpha *= op;
+  };
+
+  const CAPS = { Flat: 'butt', Square: 'square', Round: 'round', Triangle: 'butt' };
+  const walk = async (el) => {
+    const name = el.localName;
+    if (name.includes('.')) return;
+    if (name === 'AlternateContent') { const fb = [...el.children].find((ch) => ch.localName === 'Fallback'); if (fb) for (const ch of fb.children) await walk(ch); return; }
+    if (name !== 'Canvas' && name !== 'Path' && name !== 'Glyphs' && name !== 'FixedPage') return;
+    g.save();
+    const res = await loadResources(el);
+    if (res) resStack.push(res);
+    try {
+      if (name !== 'FixedPage') common(el);
+      if (name === 'Canvas' || name === 'FixedPage') { for (const ch of el.children) await walk(ch); }
+      else if (name === 'Path') {
+        const geo = geometryOf(el, 'Data');
+        if (geo) {
+          await paint(brushOf(null, el, 'Fill'), geo.path, geo.rule, false);
+          const sb = brushOf(null, el, 'Stroke');
+          if (sb) {
+            const w = parseFloat(el.getAttribute('StrokeThickness') ?? '1');
+            g.lineWidth = w;
+            g.lineJoin = (el.getAttribute('StrokeLineJoin') || 'Miter').toLowerCase();
+            g.miterLimit = parseFloat(el.getAttribute('StrokeMiterLimit')) || 10;
+            g.lineCap = CAPS[el.getAttribute('StrokeStartLineCap')] || 'butt';
+            const dash = xpsNums(el.getAttribute('StrokeDashArray'));
+            if (dash.length) { g.setLineDash(dash.map((x) => x * w)); g.lineDashOffset = (parseFloat(el.getAttribute('StrokeDashOffset')) || 0) * w; g.lineCap = CAPS[el.getAttribute('StrokeDashCap')] || g.lineCap; }
+            await paint(sb, geo.path, geo.rule, true);
+          }
+        }
+      } else if (name === 'Glyphs') {
+        let text = (el.getAttribute('UnicodeString') || '').replace(/^\{\}/, '');
+        const size = parseFloat(el.getAttribute('FontRenderingEmSize')) || 12;
+        const x0 = parseFloat(el.getAttribute('OriginX')) || 0, y0 = parseFloat(el.getAttribute('OriginY')) || 0;
+        const fam = (await font(el.getAttribute('FontUri') || ''))?.fam;
+        const sim = el.getAttribute('StyleSimulations') || '';
+        g.font = `${/Italic/.test(sim) ? 'italic ' : ''}${/Bold/.test(sim) ? 'bold ' : ''}${size}px ${fam ? `"${fam}"` : 'sans-serif'}`;
+        g.textBaseline = 'alphabetic';
+        const rtl = (parseInt(el.getAttribute('BidiLevel'), 10) || 0) % 2 === 1;
+        const fb = brushOf(null, el, 'Fill');
+        g.fillStyle = fb ? (fb.solid || (fb.el.localName === 'SolidColorBrush' ? xpsColor(fb.el.getAttribute('Color'), parseFloat(fb.el.getAttribute('Opacity') ?? '1')) : /Gradient/.test(fb.el.localName) ? gradient(fb.el, 1) : firstColor(fb.el, 1))) : '#000';
+        const idx = el.getAttribute('Indices') || '';
+        const parts = idx ? idx.split(';') : [];
+        if (text && (!parts.length || idx.includes('(') || parts.length !== [...text].length)) {
+          g.direction = rtl ? 'rtl' : 'ltr';
+          g.fillText(text, x0, y0);
+        } else if (text) {
+          let x = x0;
+          [...text].forEach((ch, i) => {
+            const p = parts[i].split(',');
+            const u = parseFloat(p[2]) || 0, v = parseFloat(p[3]) || 0;
+            const adv = p[1] !== undefined && p[1] !== '' ? parseFloat(p[1]) * size / 100 : g.measureText(ch).width;
+            if (rtl) x -= adv;
+            g.fillText(ch, x + u * size / 100, y0 - v * size / 100);
+            if (!rtl) x += adv;
+          });
+        }
+      }
+    } finally {
+      if (res) resStack.pop();
+      g.restore();
+    }
+  };
+  await walk(page);
+  return c;
+}
+
+/* ---------- libarchive.js (MIT; libarchive — BSD-2): RAR, 7Z, BZ2, XZ, ISO, CAB и др. прямо в браузере ---------- */
+let libarchivePromise = null;
+const libarchive = () => (libarchivePromise ||= (async () => {
+  const { Archive } = await import(vendorUrl('npm/libarchive.js@2.0.2/dist/libarchive.js'));
+  Archive.init({ workerUrl: vendorUrl('npm/libarchive.js@2.0.2/dist/worker-bundle.js') + '?v=2' }); // ?v=2 — исправленный буфер записи (старая копия могла остаться в кэше)
+  return Archive;
+})().catch((e) => { libarchivePromise = null; throw new Error('Не удалось загрузить модуль архивов. Обновите страницу.', { cause: e }); }));
+
+async function extractLibarchive(file, budget) {
+  const Archive = await libarchive();
+  let arc;
+  try { arc = await Archive.open(file); } catch (e) { throw new Error('Не удалось открыть архив (повреждён или формат не поддерживается).', { cause: e }); }
+  try {
+    let list, locked = false;
+    try { locked = await arc.hasEncryptedData(); if (!locked) list = await arc.getFilesArray(); }
+    catch (e) {
+      throw new Error(/\.(bz2|xz|lzma)$/i.test(file.name) && !/\.tar\.[^.]+$/i.test(file.name)
+        ? 'Это один сжатый файл, а не архив: такие .bz2 и .xz пока не распаковываются. Архивы .tar.bz2 и .tar.xz — поддерживаются.'
+        : 'Не удалось открыть архив (повреждён или формат не поддерживается).', { cause: e });
+    }
+    if (locked) throw new Error('Архив защищён паролем — распакуйте его на компьютере.');
+    const out = [];
+    const skip = (cf, path) => !cf.name || /(^|\/)(__MACOSX|\.DS_Store|Thumbs\.db)/.test(`${path || ''}/${cf.name}`);
+    // сначала бюджет по объявленным размерам (больше этого worker не прочитает), потом одна распаковка всего архива:
+    // по одному файлу в «сплошных» 7Z/RAR и .tar.xz было бы квадратично долго
+    for (const { file: cf, path } of list) { if (skip(cf, path)) continue; takeFile(budget); takeBytes(budget, cf.size || 0); }
+    try { await arc.extractFiles(); list = await arc.getFilesArray(); }
+    catch (e) {
+      if (/passphrase|encrypt|password/i.test(e.message || '')) throw new Error('Архив защищён паролем — распакуйте его на компьютере.');
+      throw new Error('Не удалось распаковать архив (повреждён или формат не поддерживается).', { cause: e });
+    }
+    for (const { file: f, path } of list) {
+      if (skip(f, path) || !(f instanceof File)) continue;
+      out.push({ file: f, path: (path || '').replace(/^(\.\/)+|^\.$/, '').replace(/\/+$/, '') });
+    }
+    return out;
+  } finally { try { await arc.close(); } catch { /* уже закрыт */ } }
 }

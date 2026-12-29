@@ -179,7 +179,8 @@ async function mathmlToPng(mathml, fontPt = 12) {
     const scale = 3;
     // стиль без позиционирования; кавычки в именах шрифтов — одинарные, иначе разметка картинки ломается
     const css = host.style.cssText.replace(/position:[^;]+;|left:[^;]+;|top:[^;]+;/g, '').replace(/"/g, "'");
-    const xhtml = `<div xmlns="http://www.w3.org/1999/xhtml" style="${css}">${host.innerHTML}</div>`;
+    // через XMLSerializer: он пишет xmlns у <math>, без которого формула в картинке выходит одной строкой текста
+    const xhtml = `<div xmlns="http://www.w3.org/1999/xhtml" style="${css}">${[...host.childNodes].map((n) => new XMLSerializer().serializeToString(n)).join('')}</div>`;
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w * scale}" height="${h * scale}"><foreignObject width="${w}" height="${h}" transform="scale(${scale})">${xhtml}</foreignObject></svg>`;
     const img = await imageFromUrl('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg));
     const c = document.createElement('canvas');

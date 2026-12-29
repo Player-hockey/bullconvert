@@ -13,6 +13,8 @@ const DOCX_FONTS = {
   Carlito: { pkg: 'carlito@0.4.1', base: 'Carlito' },
   Cousine: { pkg: 'cousine@0.4.3', base: 'Cousine' },
 };
+/** Высота строки в долях кегля (таблица hhea шрифта): [сами знаки — так считает pdfmake, вместе с межстрочным промежутком — так считает Word] */
+const LINE_H = { Tinos: [1.107, 1.149], Arimo: [1.117, 1.15], Carlito: [1.221, 1.221], Cousine: [1.133, 1.133] };
 const DOCX_FONT_STYLES = { normal: '400Regular', bold: '700Bold', italics: '400Regular_Italic', bolditalics: '700Bold_Italic' };
 const docxFontUrl = (fam, style) => {
   const f = DOCX_FONTS[fam], s = DOCX_FONT_STYLES[style];
@@ -24,8 +26,24 @@ function docxPdfFont(name) {
   const n = (name || '').toLowerCase();
   if (/courier|consolas|mono|lucida console|cousine/.test(n)) return 'Cousine';
   if (/calibri|carlito|candara|corbel|cambria math/.test(n)) return 'Carlito';
-  if (/arial|helvetica|verdana|tahoma|segoe|trebuchet|franklin|liberation sans|arimo|sans|gothic|roboto|open sans|pt sans/.test(n)) return 'Arimo';
+  // GOST type A/B, ISOCPEUR (чертежи, КОМПАС) — рубленые шрифты без засечек: ближе всего Arimo, а не Times
+  if (/arial|helvetica|verdana|tahoma|segoe|trebuchet|franklin|liberation sans|arimo|sans|gothic|roboto|open sans|pt sans|gost|isocp|osifont/.test(n)) return 'Arimo';
   return 'Tinos'; // Times New Roman, Baltica, Cambria, Georgia и прочие шрифты с засечками
+}
+
+/**
+ * Чем шрифт из документа отличается от нашей замены: насколько буква в среднем шире (в долях кегля), высота строки Word и, если отличается, поправка для жирного.
+ * Измерено по самим шрифтам на русском и английском тексте. Разницу возмещаем межбуквенным расстоянием — строки
+ * переносятся там же, где в Word, и число страниц совпадает.
+ */
+const DOCX_FONT_FIX = [
+  [/^cambria(?! math)/, 0.029, 1.172], [/^georgia/, 0.044, 1.136, 0.09], [/^constantia/, 0.034, 1.221, 0.043], [/^book antiqua/, 0.044, 1.243], [/^garamond/, -0.015, 1.125, -0.008],
+  [/^century(?! gothic)/, 0.057, 1.202], [/^palatino/, 0.043, 1.349], [/^verdana/, 0.065, 1.215, 0.089], [/^tahoma/, 0, 1.207, 0.027], [/^segoe ui/, 0, 1.33],
+  [/^trebuchet/, 0.004, 1.161], [/^franklin/, -0.025, 1.134], [/^candara/, 0.01, 1.221], [/^century gothic/, 0.038, 1.226, 0.014],
+];
+function docxFontFix(name) {
+  const n = (name || '').toLowerCase(), f = DOCX_FONT_FIX.find((q) => q[0].test(n));
+  return f ? { em: f[1], line: f[2], bold: f[3] ?? f[1] } : null;
 }
 
 // Шрифт Symbol: латинские буквы рисуются греческими, часть кодов — математическими знаками
@@ -63,6 +81,88 @@ function docxMapSymbolText(text, font) {
 }
 
 const HIGHLIGHT = { yellow: '#ffff00', green: '#00ff00', cyan: '#00ffff', magenta: '#ff00ff', blue: '#0000ff', red: '#ff0000', darkBlue: '#000080', darkCyan: '#008080', darkGreen: '#008000', darkMagenta: '#800080', darkRed: '#800000', darkYellow: '#808000', darkGray: '#808080', lightGray: '#c0c0c0', black: '#000000', white: '#ffffff' };
+
+/**
+ * Табуляция в PDF. pdfmake её не знает: он складывает строку из кусков с готовой шириной. Перехватываем список кусков
+ * (_inlines) сразу после замера и ставим каждой табуляции ширину до её позиции: слева, справа, по центру, по запятой.
+ * Перенос строк повторяет правила pdfmake (Line.hasEnoughSpaceForInline). Дерево после JSON-копии надо обработать снова.
+ */
+function docxArmTabs(tree) {
+  if (Array.isArray(tree)) { tree.forEach(docxArmTabs); return tree; }
+  if (!tree || typeof tree !== 'object') return tree;
+  if (tree.bcTabs) {
+    let list = null;
+    const info = tree.bcTabs;
+    Object.defineProperty(tree, '_inlines', { configurable: true, enumerable: false, get: () => list, set: (v) => { list = Array.isArray(v) ? docxPlaceTabs(v, info) : v; } });
+    return tree;
+  }
+  for (const k of ['text', 'stack', 'columns', 'table', 'body']) if (tree[k] && typeof tree[k] === 'object') docxArmTabs(tree[k]);
+  return tree;
+}
+function docxPlaceTabs(items, o) {
+  if (!items.some((it) => it.isTab)) return items;
+  const LEAD = { dot: '.', hyphen: '-', underscore: '_', heavy: '_', middleDot: '·' };
+  const out = [];
+  let x = 0, fresh = true;
+  items.forEach((it, i) => { if (it.isTab) { delete it.noNewLine; if (i) delete items[i - 1].noNewLine; } });
+  const stopAfter = (p, it) => {
+    if (it.tabTo) return { pos: it.tabTo === 'right' ? o.col : it.tabTo === 'center' ? o.col / 2 : o.x0, val: it.tabTo, leader: it.tabLead };
+    let best = null;
+    for (const t of o.stops) if (t.pos > p + 0.1 && (!best || t.pos < best.pos)) best = t;
+    // выступ: левый отступ сам служит позицией табуляции
+    if (o.hang && o.x0 > p - 0.1 && (!best || o.x0 < best.pos)) best = { pos: o.x0, val: 'left' };
+    return best || { pos: (Math.floor(p / o.step + 0.01) + 1) * o.step, val: 'left' };
+  };
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    if (fresh) x = 0;
+    else if (!it.isTab) {
+      // кусок с неразрывным продолжением переносится целиком
+      let w = it.width, cut = it.trailingCut || 0;
+      for (let k = i; items[k].noNewLine && items[k + 1]; k++) { w += items[k + 1].width; cut += items[k + 1].trailingCut || 0; }
+      if (!(items[i - 1].noNewLine) && x + w - cut > o.width + (it.bcOver || 0)) x = 0, fresh = true;
+    }
+    if (fresh) x = -(it.leadingCut || 0);
+    if (it.isTab) {
+      let stop = stopAfter(o.x0 + x, it), seg = 0, last = i;
+      // левая позиция за краем листа — текст уходит на следующую строку
+      if (!fresh && /left|start|num|clear/.test(stop.val || 'left') && stop.pos > o.x0 + o.width + 0.5) { out[out.length - 1].lineEnd = true; x = 0; stop = stopAfter(o.x0, it); }
+      for (let k = i + 1; k < items.length && !items[k].isTab; k++) { seg += items[k].width; last = k; if (items[k].lineEnd) break; }
+      if (last > i) seg -= items[last].trailingCut || 0;
+      let part = 0;
+      if (/right|end/.test(stop.val)) part = seg;
+      else if (stop.val === 'center') part = seg / 2;
+      else if (stop.val === 'decimal') {
+        part = seg;
+        const text = items.slice(i + 1, last + 1).map((q) => q.text).join(''), at = text.search(/[.,](?=\d)/);
+        for (let k = i + 1, n = 0; at >= 0 && k <= last; n += items[k].text.length, k++) {
+          if (at >= n + items[k].text.length) continue;
+          part = items.slice(i + 1, k).reduce((a, q) => a + q.width, 0) + items[k].font.widthOfString(items[k].text.slice(0, at - n), items[k].fontSize);
+          break;
+        }
+      }
+      let w = Math.max(0, stop.pos - o.x0 - x - part);
+      // позиция правее отступа абзаца (номера страниц в оглавлении): Word печатает там, pdfmake перенёс бы строку
+      const over = part ? Math.max(0, x + w + seg - o.width) : 0;
+      if (over > 0 && over <= o.col - o.x0 - o.width + 1) for (let k = i; k <= last; k++) { items[k].trailingCut = (items[k].trailingCut || 0) + over + 0.5; items[k].bcOver = over + 0.5; }
+      else if (over > 0) w = Math.max(0, w - over - 0.01);
+      const ch = LEAD[stop.leader], one = ch ? it.font.widthOfString(ch, it.fontSize) : 0, n = one ? Math.max(0, Math.floor((w - 1) / one)) : 0;
+      // простая табуляция прибавляется к куску перед ней: в строке «по ширине» pdfmake раздвигает куски, и позиция сбилась бы
+      const prev = fresh ? null : out[out.length - 1];
+      if (prev && !n && !it.decoration && !it.background && !prev.decoration && !prev.background && !prev.link && !it.bcOver && !prev.lineEnd) {
+        prev.width += w; prev.trailingCut = 0; prev.noWrap = true; x += w; fresh = !!it.lineEnd;
+        if (fresh) prev.lineEnd = true;
+        continue;
+      }
+      const tab = { ...it, characterSpacing: 0, text: ' ', width: w - n * one, noWrap: true, trailingCut: it.bcOver || 0 };
+      out.push(tab);
+      if (n) out.push({ ...tab, text: ch.repeat(n), width: n * one, leadingCut: 0 });
+      x += w;
+    } else { out.push(it); x += it.width; }
+    fresh = !!it.lineEnd;
+  }
+  return out;
+}
 
 async function docxToPdf(file, onStatus) {
   await loadLib('jszip');
@@ -108,12 +208,15 @@ async function docxToPdf(file, onStatus) {
   }
 
   /* ---------- свойства абзаца и текста ---------- */
+  // буква выше листа остановила бы вёрстку навсегда: размер не больше двух третей самого низкого листа
+  const maxSz = Math.max(40, Math.min(3276, ...[...body.getElementsByTagNameNS('*', 'pgSz')].map((z) => Math.min(AN(z, 'h', 16838), AN(z, 'w', 11906)) / 10 * (2 / 3))));
   const parseRPr = (r) => {
     const o = {};
     if (!r) return o;
     for (const c of r.children) {
       switch (c.localName) {
         case 'rStyle': o.rStyle = A(c, 'val'); break;
+        case 'spacing': o.sp = AN(c, 'val', 0); break;
         case 'rFonts': {
           const th = A(c, 'hAnsiTheme') || A(c, 'asciiTheme');
           const f = A(c, 'hAnsi') || A(c, 'ascii') || (th ? (/major/.test(th) ? theme.major : theme.minor) : null);
@@ -127,7 +230,7 @@ async function docxToPdf(file, onStatus) {
         case 'strike': case 'dstrike': o.strike = on(c); break;
         case 'vanish': o.vanish = on(c); break;
         case 'u': o.u = A(c, 'val') && A(c, 'val') !== 'none'; break;
-        case 'sz': o.sz = AN(c, 'val'); break;
+        case 'sz': { const v = AN(c, 'val'); o.sz = v > maxSz ? maxSz : v; break; }
         case 'color': { const v = A(c, 'val'); o.color = v && v !== 'auto' ? '#' + v : null; break; }
         case 'highlight': o.hl = HIGHLIGHT[A(c, 'val')] || null; break;
         case 'shd': { const f = A(c, 'fill'); if (f && f !== 'auto') o.hl = '#' + f; break; }
@@ -166,6 +269,8 @@ async function docxToPdf(file, onStatus) {
           break;
         }
         case 'pageBreakBefore': o.pageBreakBefore = on(c); break;
+        case 'keepNext': o.keepNext = on(c); break;
+        case 'keepLines': o.keepLines = on(c); break;
         case 'tabs': o.tabs = KS(c, 'tab').map((t) => ({ val: A(t, 'val'), pos: AN(t, 'pos', 0), leader: A(t, 'leader') })); break;
         case 'contextualSpacing': o.ctxSpacing = on(c); break;
         case 'outlineLvl': break;
@@ -176,6 +281,11 @@ async function docxToPdf(file, onStatus) {
   };
 
   /* ---------- стили ---------- */
+  // шаг табуляции по умолчанию (в русском Word — 1,25 см) и режим совместимости: с Word 2013 (15) таблицы стоят иначе
+  const setRoot = (await read('word/settings.xml'))?.documentElement;
+  const tabStep = Math.max(4, AN(K(setRoot, 'defaultTabStop'), 'val', 720) / 20);
+  const mode = KS(K(setRoot, 'compat'), 'compatSetting').find((c) => A(c, 'name') === 'compatibilityMode');
+  const oldTables = (mode ? AN(mode, 'val', 12) : 12) < 15;
   const styles = {};
   let defP = {}, defR = {}, defaultParaStyle = null, defaultTableStyle = null;
   {
@@ -227,7 +337,7 @@ async function docxToPdf(file, onStatus) {
   }
   const counters = {};
   const RU = 'абвгдежзиклмнопрстуфхцчшщэюя';
-  const roman = (k) => { let r = ''; for (const [v, s] of [[1000, 'm'], [900, 'cm'], [500, 'd'], [400, 'cd'], [100, 'c'], [90, 'xc'], [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']]) while (k >= v) { r += s; k -= v; } return r; };
+  const roman = (k) => { if (k > 9999) return String(k); let r = ''; for (const [v, s] of [[1000, 'm'], [900, 'cm'], [500, 'd'], [400, 'cd'], [100, 'c'], [90, 'xc'], [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']]) while (k >= v) { r += s; k -= v; } return r; };
   const fmtNum = (fmt, n) => {
     switch (fmt) {
       case 'lowerLetter': return String.fromCharCode(97 + (n - 1) % 26);
@@ -267,10 +377,30 @@ async function docxToPdf(file, onStatus) {
   // лист и поля — по первому разделу (с него документ начинается)
   const pgSz = K(sect0, 'pgSz'), pgMar = K(sect0, 'pgMar') || K(sect, 'pgMar');
   let pageW = tw(AN(pgSz, 'w', 11906)), pageH = tw(AN(pgSz, 'h', 16838));
+  // лист уже полудюйма — испорченное число, берём А4; самый большой лист Word — 22 дюйма, у чертежей бывает больше
+  if (!(pageW >= 36 && pageH >= 36)) [pageW, pageH] = [595.3, 841.9];
+  [pageW, pageH] = [Math.min(5000, pageW), Math.min(5000, pageH)];
   if (A(pgSz, 'orient') === 'landscape' && pageW < pageH) [pageW, pageH] = [pageH, pageW];
   let sectIdx = 0;
   const mar = { l: tw(AN(pgMar, 'left', 1701)), r: tw(AN(pgMar, 'right', 850)), t: tw(Math.abs(AN(pgMar, 'top', 1134))), b: tw(Math.abs(AN(pgMar, 'bottom', 1134))), h: tw(AN(pgMar, 'header', 708)), f: tw(AN(pgMar, 'footer', 708)) };
+  // поля шире листа (испорченный файл): уменьшаем, чтобы осталась хотя бы треть листа
+  for (const [a, b, size] of [['l', 'r', pageW], ['t', 'b', pageH]]) { const k = size * 2 / 3 / (mar[a] + mar[b]); if (k > 0 && k < 1) { mar[a] *= k; mar[b] *= k; } }
   const contentW = pageW - mar.l - mar.r;
+  let flowW = contentW, inCols = false; // ширина текста в текущем разделе: вся строка или одна колонка
+  /** Колонки раздела: ширины и промежутки в пунктах; null — текст в одну колонку */
+  const sectCols = (sp) => {
+    const c = K(sp, 'cols');
+    if (!c) return null;
+    const full = sp !== sect0 && isLand(sp) !== isLand(sect0) ? pageH - mar.l - mar.r : contentW;
+    const own = /^(0|false|off)$/.test(A(c, 'equalWidth') || '') ? KS(c, 'col') : [];
+    const n = own.length || AN(c, 'num', 1), space = tw(AN(c, 'space', 720));
+    if (!(n >= 2 && n <= 12)) return null;
+    let gap = Array.from({ length: n - 1 }, (_, k) => Math.max(0, own.length ? tw(AN(own[k], 'space', 0)) : space));
+    let w = own.length ? own.map((x) => tw(AN(x, 'w', 0))) : Array(n).fill((full - space * (n - 1)) / n);
+    const k = full / [...w, ...gap].reduce((a, b) => a + b, 0);
+    if (k < 1) { w = w.map((x) => x * k); gap = gap.map((x) => x * k); }
+    return w.every((x) => x >= 30) ? { w, gap } : null;
+  };
   const contentH = pageH - mar.t - mar.b;
 
   /* ---------- шрифты, которые понадобятся ---------- */
@@ -283,6 +413,7 @@ async function docxToPdf(file, onStatus) {
 
   /* ---------- картинки ---------- */
   const imgCache = new Map();
+  const chartCache = new Map(); // одна диаграмма в сотне мест — рисуется один раз; больше 300 разных — не рисуем
   let skippedImages = 0;
   const imageData = async (path) => {
     if (imgCache.has(path)) return imgCache.get(path);
@@ -293,7 +424,8 @@ async function docxToPdf(file, onStatus) {
       if (ext === 'png' || ext === 'jpg' || ext === 'jpeg') url = `data:${ext === 'png' ? 'image/png' : 'image/jpeg'};base64,${await f.async('base64')}`;
       else if (ext === 'wmf' || ext === 'emf') url = await metafileToPng(await f.async('arraybuffer'), ext);
       else if (IMG_MIME[ext] || ext === 'bmp') {
-        try { url = await toPngDataUrl(URL.createObjectURL(new Blob([await f.async('arraybuffer')], { type: IMG_MIME[ext] || 'image/bmp' }))); } catch { url = null; }
+        const u = URL.createObjectURL(new Blob([await f.async('arraybuffer')], { type: IMG_MIME[ext] || 'image/bmp' }));
+        try { url = await toPngDataUrl(u); } catch { url = null; } finally { URL.revokeObjectURL(u); }
       }
     }
     if (!url) skippedImages++;
@@ -394,6 +526,11 @@ async function docxToPdf(file, onStatus) {
       const size = (rp.sz ?? 24) / 2 * (rp.smallCaps ? 0.8 : 1);
       useFont(fam, !!rp.b, !!rp.i);
       const run = { text: t, font: fam, fontSize: size };
+      // разрядка из документа и поправка на ширину шрифта; pdfmake не ставит промежуток после последней буквы куска — отсюда 1.13
+      const fix = docxFontFix(rp.font || baseR.font || defR.font);
+      const gap = (fix ? (rp.b ? fix.bold : fix.em) * size * 1.13 : 0) + (rp.sp || 0) / 20;
+      if (Math.abs(gap) > 0.02) run.characterSpacing = Math.round(Math.max(-size * 0.2, gap) * 1000) / 1000;
+      if (fix) run.lineK = fix.line;
       if (rp.b) run.bold = true;
       if (rp.i) run.italics = true;
       const deco = [rp.u && 'underline', rp.strike && 'lineThrough'].filter(Boolean);
@@ -442,11 +579,17 @@ async function docxToPdf(file, onStatus) {
                 }
                 case 'instrText': instr += c.textContent; break;
                 case 't': if (visible()) addText(c.textContent, rp); break;
-                case 'tab': case 'ptab': if (visible()) { addText('        ', rp); if (runs.length) runs[runs.length - 1].isTab = true; } break;
+                case 'tab': case 'ptab': {
+                  const was = runs.length;
+                  if (visible()) addText(' ', rp);
+                  if (runs.length > was) { const t = runs[runs.length - 1]; t.isTab = true; if (c.localName === 'ptab') { t.tabTo = A(c, 'alignment') || 'left'; t.tabLead = A(c, 'leader'); } }
+                  break;
+                }
                 case 'br': case 'cr':
                   if (!visible()) break;
                   if (A(c, 'type') === 'page') { flush(); parts.push({ pageBreak: true }); }
                   else if (A(c, 'type') !== 'column') addText('\n', rp);
+                  else if (inCols) { flush(); parts.push({ colBreak: true }); }
                   break;
                 case 'noBreakHyphen': if (visible()) addText('-', rp); break;
                 case 'sym': if (visible()) { const code = parseInt(A(c, 'char') || '0', 16); addText(String.fromCharCode(code), { ...rp, font: A(c, 'font') || rp.font }); } break;
@@ -476,7 +619,8 @@ async function docxToPdf(file, onStatus) {
             if (!visible()) break;
             // формулы Word: простые (индексы, степени) — текстом в строке, двумерные (дроби, корни, суммы) — картинкой
             const block = el.localName === 'oMathPara';
-            const size = (baseR.sz ?? 24) / 2;
+            const own = [...el.getElementsByTagNameNS('*', 'sz')].find((z) => z.parentElement.localName === 'rPr');
+            const size = Math.min(maxSz, AN(own, 'val') || baseR.sz || 24) / 2; // размер — из самой формулы
             if (!block && typeof ommlIsComplex === 'function' && !ommlIsComplex(el)) {
               for (const r of ommlToRuns(el)) addText(r.text, { ...baseR, i: /^[A-Za-zα-ωΑ-Ω]$/.test(r.text.trim()) || undefined, va: r.va });
               break;
@@ -503,7 +647,7 @@ async function docxToPdf(file, onStatus) {
         if (ch) for (const c of ch.children) await graphic(c, rp);
         return;
       }
-      const fp = floatPos(el); // «поверх текста»: ставим по координатам, не сдвигая текст
+      let fp = floatPos(el); // «поверх текста»: ставим по координатам, не сдвигая текст
       const blip = el.getElementsByTagNameNS('*', 'blip')[0];
       const imgData = el.getElementsByTagNameNS('*', 'imagedata')[0];
       const rid = blip ? A(blip, 'embed') : imgData ? A(imgData, 'id') : null;
@@ -515,6 +659,21 @@ async function docxToPdf(file, onStatus) {
         for (const t of txbxs) blocks.push(...await blocksOf(t, ctx));
         parts.push({ blocks, float: fp });
         return;
+      }
+      // диаграмма Word: числа из word/charts/chartN.xml рисуем сами (charts.js)
+      const chartEl = !rid && el.getElementsByTagNameNS('*', 'chart')[0];
+      const crid = chartEl && A(chartEl, 'id');
+      if (crid && ctx.rels[crid]) {
+        const ext = el.getElementsByTagNameNS('*', 'extent')[0];
+        const w = ext ? AN(ext, 'cx', 0) / 12700 : 400, h = ext ? AN(ext, 'cy', 0) / 12700 : 250;
+        let url = null;
+        const ck = ctx.rels[crid] + ':' + Math.round(w) + 'x' + Math.round(h);
+        if (chartCache.has(ck)) url = chartCache.get(ck);
+        else if (chartCache.size < 300) {
+          try { await loadLib('charts'); url = ooxmlChartPng(await read(ctx.rels[crid]), w || 400, h || 250); } catch (e) { console.warn('Диаграмма DOCX:', e); }
+          chartCache.set(ck, url);
+        }
+        if (url) { if (runs.length) flush(); parts.push({ image: url, width: w || 400, height: h || 250, float: fp }); return; }
       }
       if (rid && ctx.rels[rid]) {
         let w = null, h = null;
@@ -546,7 +705,10 @@ async function docxToPdf(file, onStatus) {
               // рамка повёрнутой картинки: 90° и 270° — ширина и высота меняются местами, иной угол — описанный прямоугольник
               if (tf.rot && w && h) {
                 const a = tf.rot * Math.PI / 180, c = Math.abs(Math.cos(a)), sn = Math.abs(Math.sin(a));
+                const w0 = w, h0 = h;
                 [w, h] = [w * c + h * sn, w * sn + h * c];
+                // плавающая картинка поворачивается вокруг своей середины: место задано для рамки до поворота
+                if (fp) fp = { ...fp, w, h, hOff: fp.hOff == null ? null : fp.hOff + (w0 - w) / 2, vOff: fp.vOff == null ? null : fp.vOff + (h0 - h) / 2 };
               }
             }
           }
@@ -607,22 +769,29 @@ async function docxToPdf(file, onStatus) {
     let before = pp.beforeAuto ? auto : tw(pp.before || 0);
     let after = pp.afterAuto ? auto : tw(pp.after || 0);
     if (pp.ctxSpacing && ctx.prevStyle === sid) before = 0;
+    // «не добавлять интервал между абзацами одного стиля» убирает и интервал после предыдущего абзаца
+    if (ctx.prevGap && ctx.prevStyle === sid) ctx.prevGap.node.margin[3] -= ctx.prevGap.after;
     const align = { center: 'center', right: 'right', end: 'right', both: 'justify', distribute: 'justify' }[pp.jc] || 'left';
 
     // высота строки
     const runsAll = parts.flatMap((x) => x.runs || []);
     const maxSize = Math.max(markSize, ...runsAll.map((r) => r.fontSize));
-    let lineHeight = 1;
+    const big = runsAll.find((r) => r.fontSize === maxSize);
+    const [glyphH, plainH] = LINE_H[(big && big.font) || fam] || LINE_H.Tinos;
+    const markFix = docxFontFix(markR.font || defR.font);
+    const wordH = (big ? big.lineK : markFix && markFix.line) || plainH;
+    const single = wordH / glyphH; // одинарный интервал Word относительно высоты строки в pdfmake
+    let lineHeight = single;
     if (pp.line != null) {
-      if (pp.lineRule === 'auto') lineHeight = pp.line / 240;
+      if (pp.lineRule === 'auto') lineHeight = (pp.line / 240) * single;
       else {
-        const want = tw(pp.line) / (maxSize * 1.15);
-        lineHeight = pp.lineRule === 'exact' ? want : Math.max(1, want);
+        const want = tw(pp.line) / (maxSize * glyphH);
+        lineHeight = pp.lineRule === 'exact' ? want : Math.max(single, want);
       }
     }
     // строки таблицы с точной высотой: пустой абзац не должен раздувать строку
     let emptySize = markSize;
-    if (cell && cell.exactH) emptySize = Math.min(markSize, Math.max(1, (cell.exactH - 1) / (1.15 * lineHeight)));
+    if (cell && cell.exactH) emptySize = Math.min(markSize, Math.max(1, (cell.exactH - 1) / (glyphH * lineHeight)));
 
     const nodes = [];
     let pendingBreak = !!pp.pageBreakBefore;
@@ -631,13 +800,14 @@ async function docxToPdf(file, onStatus) {
     const hasImage = parts.some((x) => x.image && !(x.float && !cell));
     for (const part of parts) {
       if (part.pageBreak) { pendingBreak = true; continue; }
+      if (part.colBreak) { if (!cell) nodes.push({ text: '', bcColBreak: true }); continue; }
       // в теле документа — по координатам; в ячейках таблиц координаты не посчитать, оставляем на месте
       if (part.float && !cell && (part.image || (part.blocks && part.blocks.length))) { nodes.push(floatMarker(part)); continue; }
       if (part.blocks) { for (const b of part.blocks) mk(b); continue; }
       if (part.image) {
         let w = part.width, h = part.height;
         // картинка не может быть шире колонки и выше страницы — иначе вёрстка PDF зацикливается
-        const maxW = Math.max(10, (cell ? cell.width : contentW) - left - right);
+        const maxW = Math.max(10, (cell ? cell.width : flowW) - left - right);
         const maxH = Math.max(10, contentH - 6);
         const n = { image: part.image, margin: [left, (firstLine ? before : 0) + (part.formula ? 3 : 0), right, part.formula ? 3 : 0], alignment: part.align || (align === 'justify' ? 'left' : align) };
         if (w > 0.5 && h > 0.5) {
@@ -649,22 +819,7 @@ async function docxToPdf(file, onStatus) {
         continue;
       }
       let text = part.runs;
-      // табуляция с выравниванием по правому краю (оглавления, «подпись ...... дата»)
-      const tabAt = text.map((r, k) => (r.isTab ? k : -1)).filter((k) => k >= 0);
-      const rightStop = tabStops.filter((t) => t.val === 'right' || t.val === 'end').sort((a, b) => b.pos - a.pos)[0];
-      text = text.map((r) => { if (!r.isTab) return r; const c = { ...r }; delete c.isTab; return c; });
-      if (tabAt.length && rightStop && !(firstLine && label && label.text)) {
-        const k = tabAt[tabAt.length - 1];
-        const colW = cell ? cell.width : contentW;
-        const rightGap = Math.max(0, colW - tw(rightStop.pos) - right);
-        const leftRuns = text.slice(0, k), rightRuns = text.slice(k + 1);
-        const cols = [{ width: '*', text: leftRuns.length ? leftRuns : ' ', alignment: align === 'justify' ? 'left' : align, lineHeight, preserveLeadingSpaces: true }];
-        cols.push({ width: 'auto', text: rightRuns.length ? rightRuns : ' ', lineHeight, preserveLeadingSpaces: true });
-        mk({ columns: cols, columnGap: 2, margin: [Math.max(0, left - (firstLine ? hang : 0)), firstLine ? before : 0, rightGap, 0] });
-        firstLine = false;
-        continue;
-      }
-      const empty = !text.some((r) => r.text && r.text !== '\n');
+      const empty = !text.some((r) => r.isTab || (r.text && r.text !== '\n'));
       if (empty && !firstLine) continue;
       // в абзаце с картинкой пустые куски текста строки не дают (у Word строка — это сама картинка);
       // иначе под картинкой на всю страницу появлялась лишняя строка и переезжала на следующую страницу
@@ -672,24 +827,25 @@ async function docxToPdf(file, onStatus) {
       if (empty) { useFont(fam, false, false); text = [{ text: ' ', font: fam, fontSize: cell?.exactH ? emptySize : markSize }]; }
       const n = { text, alignment: align, lineHeight, preserveLeadingSpaces: true, preserveTrailingSpaces: empty };
       if (firstLine && label && label.text) {
-        const lr = { ...rBase, ...label.r };
+        const lr = { ...markR, ...label.r }; // номер — шрифтом знака абзаца, как в Word
         const lfam = /symbol|wingdings/i.test(lr.font || '') ? docxPdfFont(rBase.font || defR.font) : docxPdfFont(lr.font || rBase.font || defR.font);
         useFont(lfam, !!lr.b, !!lr.i);
         const lab = { text: label.text, font: lfam, fontSize: (lr.sz ?? rBase.sz ?? 24) / 2, bold: !!lr.b, italics: !!lr.i };
-        const gap = Math.max(hang, 18);
-        if (label.suff === 'tab' && hang > 0) {
-          mk({ columns: [{ width: gap, text: [lab] }, { width: '*', ...n }], columnGap: 0, margin: [left - hang, firstLine ? before : 0, right, 0] });
-        } else {
-          n.text = [lab, { text: label.suff === 'nothing' ? '' : ' ', font: lfam, fontSize: lab.fontSize }, ...text];
-          n.margin = [Math.max(0, left - hang), before, right, 0];
-          mk(n);
-        }
-      } else {
-        n.margin = [Math.max(0, left - (firstLine ? hang : 0)), firstLine ? before : 0, right, 0];
-        if (firstLine && first > 0) n.leadingIndent = first;
-        if (!firstLine && hang) n.margin[0] = left;
-        mk(n);
+        const sep = { text: label.suff === 'nothing' ? '' : ' ', font: lfam, fontSize: lab.fontSize };
+        if (label.suff === 'tab') sep.isTab = true;
+        n.text = [lab, sep, ...text];
       }
+      // первая строка — красная или с выступом, остальные — от левого отступа
+      const shift = firstLine ? (hang > 0 ? -hang : first) : 0;
+      n.margin = [Math.max(0, left), firstLine ? before : 0, right, 0];
+      if (shift) n.leadingIndent = shift + left - n.margin[0];
+      if (n.text.some((r) => r.isTab)) {
+        const width = (cell ? cell.width : flowW);
+        n.bcTabs = { stops: tabStops.filter((t) => t.val !== 'bar').map((t) => ({ pos: tw(t.pos), val: t.val, leader: t.leader })), step: tabStep, x0: n.margin[0], width: width - n.margin[0] - right, col: width, hang: hang > 0 };
+        if (align === 'justify' && n.bcTabs.stops.some((t) => /right|end|center|decimal/.test(t.val))) n.alignment = 'left';
+        docxArmTabs(n);
+      }
+      mk(n);
       firstLine = false;
     }
     if (!nodes.length) {
@@ -700,10 +856,14 @@ async function docxToPdf(file, onStatus) {
     // одна строка внизу страницы или одна вверху следующей выглядит небрежно
     // абзацы основного текста (не в таблице) — только для них работает перенос висячей строки
     if (!cell) for (const n of nodes) if (Array.isArray(n.text)) n.text._bcBody = true;
+    // «не отрывать от следующего» (у заголовков Word включено в стиле) и «не разрывать абзац»
+    const lastText = [...nodes].reverse().find((n) => Array.isArray(n.text));
+    if (!cell && pp.keepNext && lastText) lastText.text._bcKeepNext = true;
+    if (!cell && pp.keepLines && nodes.length === 1 && Array.isArray(nodes[0].text) && !nodes[0].pageBreak) nodes[0].unbreakable = true;
     if (!cell && pp.widowControl !== false && nodes.length === 1 && Array.isArray(nodes[0].text) && !nodes[0].pageBreak) {
       const n = nodes[0];
       const chars = n.text.reduce((a, r) => a + String(r.text || '').length * (r.fontSize || markSize), 0);
-      const lines = (chars * 0.5) / Math.max(50, contentW - left - right);
+      const lines = (chars * 0.5) / Math.max(50, flowW - left - right);
       if (lines > 1 && lines < 3.2) n.unbreakable = true;
     }
     if (pendingBreak) nodes.push({ text: '', pageBreak: 'after' });
@@ -711,6 +871,7 @@ async function docxToPdf(file, onStatus) {
     const last = nodes[nodes.length - 1];
     if (after && last) last.margin = [...(last.margin || [0, 0, 0, 0])].map((v, k) => (k === 3 ? (v || 0) + after : v));
     ctx.prevStyle = sid;
+    ctx.prevGap = pp.ctxSpacing && after && last ? { node: last, after } : null;
     return nodes;
   };
 
@@ -731,12 +892,13 @@ async function docxToPdf(file, onStatus) {
     return o;
   };
 
-  const tableNode = async (tbl, ctx, availW) => {
+  const tableNode = async (tbl, ctx, availW, cell = null) => {
     const tblPrEl = K(tbl, 'tblPr');
     const tStyleId = A(K(tblPrEl, 'tblStyle'), 'val') || defaultTableStyle;
     const tStyles = chain(tStyleId);
     // свойства таблицы: стиль, затем свои
-    const tb = {}; let cellMar = { l: 108, r: 108, t: 0, b: 0 }, ind = 0, jc = null;
+    const side = tStyles.length ? 108 : 0; // отступы ячеек задаёт стиль таблицы; нет ни одного стиля — Word их не добавляет
+    const tb = {}; let cellMar = { l: side, r: side, t: 0, b: 0 }, ind = 0, jc = null;
     for (const src of [...tStyles.map((s) => s.tblPr), tblPrEl]) {
       if (!src) continue;
       Object.assign(tb, bordersOf(K(src, 'tblBorders')));
@@ -755,8 +917,10 @@ async function docxToPdf(file, onStatus) {
     if (grid.every((w) => !w)) grid = grid.map(() => availW / ncols);
     else { const known = grid.filter((w) => w > 0); const avg = known.reduce((a, b) => a + b, 0) / known.length; grid = grid.map((w) => w || avg); }
     let total = grid.reduce((a, b) => a + b, 0);
-    const indent = Math.max(0, tw(ind));
-    const room = Math.max(50, availW - indent);
+    // До Word 2013 по полю страницы стоит текст ячеек, а рамка выступает левее на отступ ячейки
+    const out = cell || jc ? 0 : oldTables ? tw(cellMar.l) : 0;
+    const indent = jc || cell ? Math.max(0, tw(ind)) : Math.max(-tw(cellMar.l) - 14, tw(ind) - out);
+    const room = Math.max(50, availW - indent + (oldTables && !cell ? tw(cellMar.r) : 0));
     if (total > room + 0.5) { const k = room / total; grid = grid.map((w) => w * k); total = room; }
 
     // матрица ячеек
@@ -770,7 +934,7 @@ async function docxToPdf(file, onStatus) {
       const trPr = K(tr, 'trPr');
       const th = K(trPr, 'trHeight');
       const hv = th ? tw(AN(th, 'val', 0)) : 0;
-      heights.push({ h: hv, exact: A(th, 'hRule') === 'exact' });
+      heights.push({ h: hv, exact: A(th, 'hRule') === 'exact', keep: !!K(trPr, 'cantSplit') && on(K(trPr, 'cantSplit')) !== false });
       if (!headerDone && K(trPr, 'tblHeader') && on(K(trPr, 'tblHeader')) !== false) headerRows++; else headerDone = true;
       let c = AN(K(trPr, 'gridBefore'), 'val', 0);
       for (let k = 0; k < c && k < C; k++) cells[ri][k] = { skip: true, empty: true };
@@ -780,7 +944,8 @@ async function docxToPdf(file, onStatus) {
         const span = Math.min(C - c, AN(K(tcPr, 'gridSpan'), 'val', 1));
         const vm = K(tcPr, 'vMerge');
         const vmVal = vm ? (A(vm, 'val') || 'continue') : null;
-        if (vmVal === 'continue' && vOpen[c]) {
+        // продолжение — только сразу под своей ячейкой и той же ширины: иначе (испорченный файл) вёрстка таблицы падала
+        if (vmVal === 'continue' && vOpen[c] && vOpen[c].ri + vOpen[c].rowSpan === ri && vOpen[c].colSpan === span) {
           vOpen[c].rowSpan++;
           for (let k = 0; k < span; k++) cells[ri][c + k] = { covered: vOpen[c] };
           c += span; continue;
@@ -825,7 +990,10 @@ async function docxToPdf(file, onStatus) {
         if (tm) for (const c of tm.children) { const n = { start: 'l', left: 'l', end: 'r', right: 'r', top: 't', bottom: 'b' }[c.localName]; if (n) mar[n] = AN(c, 'w', 0); }
         const inner = w - tw(mar.l + mar.r);
         const hRow = heights[ri];
-        const cctx = { ...ctx, prevStyle: null };
+        // после вложенной таблицы Word обязан ставить абзац, но пустой не показывает
+        const lastP = cell.tc.lastElementChild;
+        if (lastP && lastP.localName === 'p' && lastP.previousElementSibling?.localName === 'tbl' && !K(lastP, 'r') && !lastP.textContent) lastP.remove();
+        const cctx = { ...ctx, prevStyle: null, prevGap: null };
         const stack = await blocksOf(cell.tc, cctx, { width: inner, tblP, tblR, exactH: hRow.h && cell.rowSpan === 1 ? hRow.h - tw(mar.t + mar.b) : 0 });
         const shd = K(cell.tcPr, 'shd');
         const fill = A(shd, 'fill');
@@ -850,7 +1018,7 @@ async function docxToPdf(file, onStatus) {
     if (jc === 'center') left = Math.max(0, (availW - total) / 2);
     else if (jc === 'right' || jc === 'end') left = Math.max(0, availW - total);
     return {
-      table: { widths: grid, body: bodyRows, heights: heights.map((h) => h.h || 'auto'), headerRows: headerRows || undefined, dontBreakRows: false },
+      table: { widths: grid, body: bodyRows, heights: heights.map((h) => h.h || 'auto'), headerRows: (!inCols && headerRows) || undefined, dontBreakRows: false, wholeRows: true, keepRows: heights.map((h) => h.keep || inCols) },
       layout: {
         hLineWidth: () => lw, vLineWidth: () => lw,
         paddingLeft: () => 0, paddingRight: () => 0, paddingTop: () => 0, paddingBottom: () => 0,
@@ -862,26 +1030,49 @@ async function docxToPdf(file, onStatus) {
   /** Блоки (абзацы, таблицы) из тела документа, ячейки, колонтитула или надписи */
   const blocksOf = async (container, ctx, cell = null) => {
     const out = [];
+    let cols = null, from = 0;
+    // раздел в несколько колонок: абзацы раздела — одним блоком, текст перетекает из колонки в колонку (доработка pdfmake)
+    const openSect = (s) => { cols = container === body ? sectCols(s) : null; inCols = !!cols; flowW = cols ? Math.min(...cols.w) : contentW; from = out.length; };
+    const closeSect = (samePage) => {
+      if (!cols) return;
+      const stack = out.splice(from);
+      for (const n of stack) if (Array.isArray(n.text)) n.text._bcBody = false;
+      // Word выравнивает высоту колонок, только если следующий раздел начинается на той же странице
+      if (stack.length) out.push({ stack, bcCols: { ...cols, balance: samePage && !stack.some((n) => n.pageBreak || n.bcColBreak) } });
+    };
+    if (container === body) openSect(sections[0]);
     for (const el of container.children) {
       switch (el.localName) {
         case 'p': {
-          out.push(...await paragraphNode(el, ctx, cell));
-          // раздел, начинающийся с новой страницы
           const sp = K(K(el, 'pPr'), 'sectPr');
+          // пустой абзац с одним только разрывом раздела не занимает места: иначе после полной страницы появлялась пустая
+          // с новой страницы или на той же — решает тип следующего раздела (в Word он записан у раздела, который начинается)
+          const after = sp && !cell ? sections[sectIdx + 1] : null, samePage = after && A(K(after, 'type'), 'val') === 'continuous';
+          const bare = sp && !cell && !samePage && !K(el, 'r') && !el.textContent;
+          if (!bare) out.push(...await paragraphNode(el, ctx, cell));
+          // раздел, начинающийся с новой страницы
           if (sp && !cell) {
             const next = sections[++sectIdx];
             // следующий раздел с другой ориентацией — новая страница повёрнута, даже при «на текущей странице»
             const turn = next && isLand(next) !== isLand(sp);
-            if (A(K(sp, 'type'), 'val') !== 'continuous' || turn) out.push(turn ? { text: '', pageBreak: 'before', pageOrientation: isLand(next) ? 'landscape' : 'portrait' } : { text: '', pageBreak: 'after' });
+            if (container === body) closeSect(samePage && !turn);
+            if (!samePage || turn) out.push(turn ? { text: '', pageBreak: 'before', pageOrientation: isLand(next) ? 'landscape' : 'portrait' } : { text: '', pageBreak: 'after' });
+            if (container === body && next) openSect(next);
           }
           break;
         }
-        case 'tbl': out.push(await tableNode(el, ctx, cell ? cell.width : contentW)); break;
+        case 'tbl': {
+          const prev = out[out.length - 1], t = await tableNode(el, ctx, cell ? cell.width : flowW, cell);
+          if (container === body && !inCols && prev && prev.pageBreak !== 'after') t.table._bcTop = true;
+          out.push(t);
+          break;
+        }
         case 'sdt': out.push(...await blocksOf(K(el, 'sdtContent') || el, ctx, cell)); break;
         case 'customXml': case 'ins': out.push(...await blocksOf(el, ctx, cell)); break;
         case 'AlternateContent': { const ch = K(el, 'Choice') || K(el, 'Fallback'); if (ch) out.push(...await blocksOf(ch, ctx, cell)); break; }
       }
     }
+    if (container === body) { closeSect(false); cols = null; inCols = false; flowW = contentW; }
     return out;
   };
 
@@ -905,9 +1096,11 @@ async function docxToPdf(file, onStatus) {
 
   // колонтитулы
   const hf = async (kind) => {
-    const refs = KS(sect, `${kind}Reference`);
+    // раздел без своего колонтитула берёт его из предыдущего (так в Word)
+    const refs = {};
+    for (const sp of sections) for (const ref of KS(sp, `${kind}Reference`)) refs[A(ref, 'type') || 'default'] = ref;
     const res = {};
-    for (const ref of refs) {
+    for (const ref of Object.values(refs)) {
       const path = docRels[A(ref, 'id')];
       const d = path && await read(path);
       if (!d) continue;
@@ -920,8 +1113,31 @@ async function docxToPdf(file, onStatus) {
   const headers = await hf('header'), footers = await hf('footer');
   const titlePg = K(sect, 'titlePg') && on(K(sect, 'titlePg')) !== false;
   const firstNum = AN(K(sect, 'pgNumType'), 'start', 1); // нумерация может начинаться не с 1
-  const subst = (blocks, page, count) => JSON.parse(JSON.stringify(blocks).replace(/\\u0001|\u0001/g, String(page + firstNum - 1)).replace(/\\u0002|\u0002/g, String(count + firstNum - 1)));
+  const subst = (blocks, page, count) => docxArmTabs(JSON.parse(JSON.stringify(blocks).replace(/\\u0001|\u0001/g, String(page + firstNum - 1)).replace(/\\u0002|\u0002/g, String(count + firstNum - 1))));
   const choose = (set, page) => (page === 1 && titlePg ? set.first : (page % 2 === 0 && set.even) || set.default);
+
+  // высокий колонтитул отодвигает текст страницы, как в Word; сложный (таблица, картинка, список) не измеряем — null
+  const hfHeight = (set) => {
+    let max = 0;
+    for (const blocks of Object.values(set)) {
+      let h = 0;
+      for (const b of blocks) {
+        const runs = b.columns && b.columns.every((c) => Array.isArray(c.text)) ? b.columns.flatMap((c) => c.text) : Array.isArray(b.text) ? b.text : null;
+        if (!runs || !runs.length) return null;
+        const size = Math.max(...runs.map((q) => +q.fontSize || 0)), big = runs.find((q) => +q.fontSize === size);
+        if (!size) return null;
+        const lines = b.columns ? 1 : Math.max(1, Math.ceil(runs.reduce((a, q) => a + String(q.text || '').length * (+q.fontSize || size) * 0.48, 0) / contentW));
+        h += lines * size * (LINE_H[big.font] || LINE_H.Tinos)[0] * (b.lineHeight || (b.columns && b.columns[0].lineHeight) || 1) + ((b.margin && b.margin[1] + b.margin[3]) || 0);
+      }
+      max = Math.max(max, h);
+    }
+    return max;
+  };
+  const headH = hfHeight(headers), footH = hfHeight(footers);
+  const limit = pageH / 4; // оценка высоты неточная: сильно сжимать страницу по ней нельзя
+  if (headH && mar.h + headH < limit) mar.t = Math.max(mar.t, mar.h + headH);
+  const footLift = footH && mar.f + footH < limit ? footH : 14;
+  if (footLift === footH) mar.b = Math.max(mar.b, mar.f + footH);
 
   // шрифты: загружаем только нужные начертания (без интернета — из кэша приложения)
   await loadLib('pdfmake');
@@ -935,7 +1151,7 @@ async function docxToPdf(file, onStatus) {
     content,
     defaultStyle: { font: docxPdfFont(defR.font), fontSize: (defR.sz ?? 24) / 2 },
     header: Object.keys(headers).length ? (page, count) => { const b = choose(headers, page); return b ? { stack: subst(b, page, count), margin: [mar.l, mar.h, mar.r, 0] } : null; } : undefined,
-    footer: Object.keys(footers).length ? (page, count) => { const b = choose(footers, page); return b ? { stack: subst(b, page, count), margin: [mar.l, Math.max(0, mar.b - mar.f - 14), mar.r, 0] } : null; } : undefined,
+    footer: Object.keys(footers).length ? (page, count) => { const b = choose(footers, page); return b ? { stack: subst(b, page, count), margin: [mar.l, Math.max(0, mar.b - mar.f - footLift), mar.r, 0] } : null; } : undefined,
     info: { title: baseOf(file.name) },
   };
   docxToPdf.lastDoc = dd; // для диагностики
@@ -947,7 +1163,7 @@ async function docxToPdf(file, onStatus) {
   // метки плавающих объектов: где на какой странице оказались
   const pos = {};
   let fnPos = {}, orphans = 0;
-  dd.pageBreakBefore = (node) => {
+  dd.pageBreakBefore = (node, following) => {
     if (node.id && node.startPosition) { if (/^bcfloat/.test(node.id)) pos[node.id] = node.startPosition; else if (/^bcfn-/.test(node.id)) fnPos[node.id] = node.startPosition.pageNumber; }
     // висячая строка: от абзаца на странице поместилась только первая строка — весь абзац на следующую (как в Word).
     // Каждый такой перенос — повторная вёрстка всего документа, поэтому не больше 12 раз
@@ -958,6 +1174,11 @@ async function docxToPdf(file, onStatus) {
       const room = mar.t + sp.pageInnerHeight - reserveNow - sp.top;
       if (room < fs * 1.15 * 1.15 * 1.9 && sp.top > mar.t + 40) { orphans++; node.text._bcOrphan = true; return true; }
     }
+    // таблица началась с новой страницы: её верхняя черта могла остаться внизу прошлой (pdfmake рисует её до строки) — явный перенос
+    if (orphans < 12 && node.table && node.table._bcTop && node.startPosition && node.startPosition.pageNumber > 1 && node.startPosition.top < mar.t + 8) { orphans++; node.table._bcOrphan = true; return true; }
+    // «не отрывать от следующего»: после абзаца на этой странице ничего нет — абзац переносим к следующему, как Word
+    if (orphans < 12 && Array.isArray(node.text) && node.text._bcKeepNext && node.text._bcBody && node.startPosition && node.startPosition.top > mar.t + 40
+      && !(following || []).some((n) => n.text != null && n.text !== '' || n.table || n.image || n.stack)) { orphans++; node.text._bcOrphan = true; return true; }
     return false;
   };
   let bytes;
@@ -974,6 +1195,7 @@ async function docxToPdf(file, onStatus) {
     delete n.pageBreakCalculated;
     // перенос из-за висячей строки решается заново при каждой вёрстке
     if (Array.isArray(n.text) && n.text._bcOrphan && n.pageBreak === 'before') { delete n.pageBreak; n.text._bcOrphan = false; }
+    if (n.table && n.table._bcOrphan && n.pageBreak === 'before') { delete n.pageBreak; n.table._bcOrphan = false; }
     for (const k in n) { const v = n[k]; if (v && typeof v === 'object' && k !== 'nodeInfo' && k !== 'positions' && k !== '_inlines') unmark(v); }
   }
   async function layoutWithFootnotes() {
@@ -985,7 +1207,7 @@ async function docxToPdf(file, onStatus) {
     {
       const marks = {};
       const mc = [];
-      noteBlocks.forEach((b, k) => { mc.push({ text: ' ', fontSize: 1, lineHeight: 1, id: `bcm-${k}` }, ...JSON.parse(JSON.stringify(b))); });
+      noteBlocks.forEach((b, k) => { mc.push({ text: ' ', fontSize: 1, lineHeight: 1, id: `bcm-${k}` }, ...docxArmTabs(JSON.parse(JSON.stringify(b)))); });
       mc.push({ text: ' ', fontSize: 1, lineHeight: 1, id: `bcm-${noteBlocks.length}` });
       await new Promise((resolve) => {
         try {
@@ -1024,7 +1246,7 @@ async function docxToPdf(file, onStatus) {
         dd.background = (page, size) => {
           const ks = notesAt[page];
           if (!ks || !reserve[page]) return null;
-          return { stack: [sepNode(), ...ks.flatMap((k) => JSON.parse(JSON.stringify(noteBlocks[k])))], margin: [mar.l, size.height - mar.b - reserve[page], mar.r, 0] };
+          return { stack: [sepNode(), ...ks.flatMap((k) => docxArmTabs(JSON.parse(JSON.stringify(noteBlocks[k]))))], margin: [mar.l, size.height - mar.b - reserve[page], mar.r, 0] };
         };
       }
       // не сошлось за 5 проходов — последняя вёрстка с последним расчётом места
@@ -1327,6 +1549,8 @@ async function docxToGost(file) {
     if (where === 'box') continue; // надписи не трогаем
     const tbl = where === 'table';
     const pPr = ensure(doc, p, 'pPr');
+    const sp0 = K(pPr, 'spacing');
+    if (K(pPr, 'sectPr') && sp0 && !p.textContent && sp0.getAttributeNS(W, 'lineRule') === 'exact') continue; // служебный абзац без высоты: конец раздела
     const styleId = K(pPr, 'pStyle') && K(pPr, 'pStyle').getAttributeNS(W, 'val');
     const heading = headingIds.has(styleId) || !!K(pPr, 'outlineLvl');
     const list = !!K(pPr, 'numPr');
@@ -1362,10 +1586,13 @@ async function docxToGost(file) {
   for (const s of sects) {
     const sz = K(s, 'pgSz');
     const land = sz && sz.getAttributeNS(W, 'orient') === 'landscape';
+    if (K(s, 'cols')) K(s, 'cols').remove(); // отчёт — в одну колонку
     put(s, el(doc, 'pgSz', land ? { w: '16838', h: '11906', orient: 'landscape' } : { w: '11906', h: '16838' }));
     put(s, el(doc, 'pgMar', { top: '1134', right: '850', bottom: '1134', left: '1701', header: '709', footer: '709', gutter: '0' }));
   }
+  // разделы без своего колонтитула берут его у предыдущего: номер страницы ставим первому разделу
   if (!K(last, 'footerReference')) {
+    if (!sects.some((x) => K(x, 'footerReference'))) last = sects[0];
     const run = (inner) => `<w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/><w:sz w:val="24"/></w:rPr>${inner}</w:r>`;
     zip.file('word/footer_gost.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:ftr xmlns:w="${W}"><w:p><w:pPr><w:jc w:val="center"/></w:pPr>${run('<w:fldChar w:fldCharType="begin"/>')}${run('<w:instrText xml:space="preserve"> PAGE </w:instrText>')}${run('<w:fldChar w:fldCharType="separate"/>')}${run('<w:t>1</w:t>')}${run('<w:fldChar w:fldCharType="end"/>')}</w:p></w:ftr>`);
     const relsPath = 'word/_rels/document.xml.rels';
@@ -1387,5 +1614,5 @@ async function docxToGost(file) {
     last.insertBefore(ref, last.firstElementChild);
   }
   save('word/document.xml', doc);
-  return zip.generateAsync({ type: 'blob', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+  return zip.generateAsync({ type: 'blob', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', compression: 'DEFLATE', compressionOptions: { level: 6 } });
 }

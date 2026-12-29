@@ -77,6 +77,7 @@ function cleanHtml(html) {
             if (k === 'href') ok = tag === 'a' && linkOk(a.value);
             else if (k === 'name') ok = tag === 'a';
             else if (k === 'src') ok = tag === 'img' && imageOk(a.value);
+            else if (k === 'data-bcimg') ok = tag === 'img' && /^p\d{1,6}$/.test(a.value); // наша метка: фото страницы PDF лежит отдельно (stashImage)
             else if (k === 'type') ok = tag === 'input' || tag === 'ol' || tag === 'ul' || tag === 'li';
             else if (k === 'checked' || k === 'disabled') ok = tag === 'input';
             // id, занятый самой страницей, подменил бы её кнопку в редакторе

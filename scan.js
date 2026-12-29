@@ -228,8 +228,10 @@ async function scanToPdf(opt) {
       c.width = Math.round(img.naturalWidth * kk); c.height = Math.round(img.naturalHeight * kk);
       c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
       URL.revokeObjectURL(url);
-      if (opt.crop) { const q = detectSheet(c); if (q) c = warpSheet(c, q); }
-      if (opt.bw) c = scanFilter(c, 'bw');
+      // промежуточные холсты сразу освобождаем: в iOS общий предел памяти холстов невелик
+      const swap = (n) => { if (n !== c) c.width = c.height = 0; c = n; };
+      if (opt.crop) { const q = detectSheet(c); if (q) swap(warpSheet(c, q)); }
+      if (opt.bw) swap(scanFilter(c, 'bw'));
       // лист A4: ширина 595 pt, высота — по пропорциям снимка
       if (opt.ocr) toolMsg(`Страница ${i + 1} из ${T.scan.length}: распознавание текста…`);
       await addScanPage(out, font, c, worker, null);
